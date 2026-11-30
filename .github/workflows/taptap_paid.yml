@@ -8,9 +8,9 @@ on:
 permissions:
   contents: write
 
-# 并发控制：如果同一时间有人触发相同版本，取消旧的排队，只跑最新的
+# 并发控制：如果两个用户同时触发相同包名和版本，排队执行，避免重复创建
 concurrency:
-  group: release-${{ github.event.client_payload.versionCode || 'manual' }}
+  group: release-${{ github.event.client_payload.packageName }}-${{ github.event.client_payload.versionCode || 'manual' }}
   cancel-in-progress: true
 
 jobs:
@@ -25,11 +25,10 @@ jobs:
         with:
           python-version: '3.10'
 
-      # 1. 安装 requests 依赖 (修复 ModuleNotFoundError 的关键)
       - name: Install dependencies
         run: pip install requests
 
-      # 2. 解析 JSON 数据，下载文件，同时生成 TG 文本和 Release 正文
+      # 1. 解析 JSON 数据，下载文件，生成 TG 文本和 Release 正文
       - name: Download APK & Prepare Message
         env:
           PAYLOAD: ${{ toJson(github.event.client_payload) }}
@@ -59,11 +58,13 @@ jobs:
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
           apk_filename = f"{package_name}-{v_code}.apk"
+          release_name = f"{game_name} - {v_name} ({v_code})"
           
           # 写入环境变量
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write(f"APK_FILENAME={apk_filename}\n")
               f.write(f"VERSION_TAG={v_code}\n")
+              f.write(f"RELEASE_NAME={release_name}\n")
               
               # TG HTML 文本
               f.write("MESSAGE_TEXT<<EOF\n")
@@ -72,6 +73,7 @@ jobs:
               f.write(f"🏷 <b>版本：</b>{v_name} ({v_code})\n")
               f.write(f"📦 <b>大小：</b>{size_str}\n")
               f.write(f"⏳ <b>原始链接过期时间：</b>{expire_str}\n")
+              f.write(f"🔗 <b>原始下载链接：</b><a href=\"{url}\">点击直达 TapTap CDN</a>\n")
               f.write("EOF\n")
               
               # Release Markdown 文本
@@ -81,6 +83,7 @@ jobs:
               f.write(f"🏷 **版本：** {v_name} ({v_code})\n\n")
               f.write(f"📦 **大小：** {size_str}\n\n")
               f.write(f"⏳ **原始链接过期时间：** {expire_str}\n\n")
+              f.write(f"🔗 **原始下载链接：** [点击直达 TapTap CDN]({url})\n\n")
               f.write("EOF\n")
 
           # 下载 APK 到当前目录
@@ -90,19 +93,20 @@ jobs:
           
           python prepare.py
 
-      # 3. 创建 GitHub Release 并上传附件 (升级到 v3 消除警告)
+      # 2. 创建 GitHub Release 并上传附件
       - name: Create Release and Upload Asset
         id: release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v${{ env.VERSION_TAG }}
-          name: Release ${{ env.VERSION_TAG }}
+          # Tag 名称：包名-v版本号，与 Worker 的查询逻辑保持一致
+          tag_name: ${{ github.event.client_payload.packageName }}-v${{ env.VERSION_TAG }}
+          name: ${{ env.RELEASE_NAME }}
           body: ${{ env.RELEASE_BODY }}
           files: ${{ env.APK_FILENAME }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # 4. 使用 Bot API 发送文本和链接到 TG 频道
+      # 3. 使用 Bot API 发送文本和链接到 TG 频道
       - name: Send to Telegram
         env:
           BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -119,15 +123,15 @@ jobs:
           msg_text = os.environ["MESSAGE_TEXT"]
           release_url = os.environ["RELEASE_URL"]
           
-          # 拼接链接
-          final_msg = msg_text + f"🔗 <a href=\"{release_url}\">点击前往下载</a>\n"
+          # 拼接最终的 TG 消息，同时包含 TapTap 原始链接（在 msg_text 里）和 GitHub 链接
+          final_msg = msg_text + f"⬇️ <b>GitHub 备份下载：</b><a href=\"{release_url}\">点击前往 Release</a>\n"
           
           url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
           resp = requests.post(url, json={
               "chat_id": channel_id,
               "text": final_msg,
               "parse_mode": "HTML",
-              "link_preview_options": {"is_disabled": False} # 开启链接预览卡片
+              "link_preview_options": {"is_disabled": False}
           })
           print("TG发送结果:", resp.text)
           EOF
