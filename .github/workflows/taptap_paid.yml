@@ -8,7 +8,6 @@ on:
 permissions:
   contents: write
 
-# 并发控制：如果两个用户同时触发相同包名和版本，排队执行，避免重复创建
 concurrency:
   group: release-${{ github.event.client_payload.packageName }}-${{ github.event.client_payload.versionCode || 'manual' }}
   cancel-in-progress: true
@@ -28,7 +27,6 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
-      # 1. 解析 JSON 数据，下载文件，生成 TG 文本和 Release 正文
       - name: Download APK & Prepare Message
         env:
           PAYLOAD: ${{ toJson(github.event.client_payload) }}
@@ -36,7 +34,7 @@ jobs:
           cat << 'EOF' > prepare.py
           import os
           import json
-          from datetime import datetime
+          from datetime import datetime, timezone, timedelta
           
           payload = json.loads(os.environ["PAYLOAD"])
           game_name = payload.get("gameName", "未知游戏")
@@ -51,15 +49,15 @@ jobs:
               if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
               return f"{bytes_size/(1024**2):.2f} MB"
 
+          # 👇 修复时区：强制转换为东八区（UTC+8）北京时间
           def format_time(ts):
               if ts <= 0: return "未知"
-              return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+              tz = timezone(timedelta(hours=8))
+              return datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d %H:%M:%S")
 
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
           apk_filename = f"{package_name}-{v_code}.apk"
-          
-          # 👇 修改标题：去掉包名，只保留 游戏名_版本(版本号)
           release_name = f"{game_name}_{v_name}({v_code})"
           
           # 写入环境变量
@@ -68,41 +66,36 @@ jobs:
               f.write(f"VERSION_TAG={v_code}\n")
               f.write(f"RELEASE_NAME={release_name}\n")
               
-              # 👇 修改 TG HTML 文本 (增加空行，修改图标)
+              # 👇 严格按照你的要求排版
               f.write("MESSAGE_TEXT<<EOF\n")
-              f.write(f"{release_name}\n\n")
-              f.write(f"🎮 <b>{game_name}</b>\n\n")
-              f.write(f"📦 <b>包名：</b> <code>{package_name}</code>\n\n")
-              f.write(f"🏷 <b>版本：</b> {v_name} ({v_code})\n\n")
-              f.write(f"💾 <b>大小：</b> {size_str}\n\n")
-              f.write(f"⏳ <b>原始链接过期时间：</b> {expire_str}\n\n")
-              f.write(f"🔗 <b>原始下载链接：</b> <a href=\"{url}\">点击直达 TapTap CDN</a>\n")
+              f.write(f"🎮 <b>游戏：</b>{game_name}\n")
+              f.write(f"📦 <b>包名：</b>{package_name}\n")
+              f.write(f"🏷 <b>版本：</b>{v_name} ({v_code})\n")
+              f.write(f"💾 <b>大小：</b>{size_str}\n")
+              f.write(f"🔗 <b>原始下载：</b><a href=\"{url}\">点击下载 TapTap CDN</a>\n")
+              f.write(f"⏳ <b>过期时间（原始）：</b>{expire_str}\n")
               f.write("EOF\n")
               
-              # 👇 修改 Release Markdown 文本 (增加空行，修改图标)
+              # Release Markdown 同步调整
               f.write("RELEASE_BODY<<EOF\n")
-              f.write(f"{release_name}\n\n")
-              f.write(f"🎮 **{game_name}**\n\n")
+              f.write(f"🎮 **游戏：** {game_name}\n\n")
               f.write(f"📦 **包名：** `{package_name}`\n\n")
               f.write(f"🏷 **版本：** {v_name} ({v_code})\n\n")
               f.write(f"💾 **大小：** {size_str}\n\n")
-              f.write(f"⏳ **原始链接过期时间：** {expire_str}\n\n")
-              f.write(f"🔗 **原始下载链接：** [点击直达 TapTap CDN]({url})\n\n")
+              f.write(f"🔗 **原始下载：** [点击下载 TapTap CDN]({url})\n\n")
+              f.write(f"⏳ **过期时间（原始）：** {expire_str}\n\n")
               f.write("EOF\n")
 
-          # 下载 APK 到当前目录
           print(f"开始下载: {url}")
           os.system(f'curl -L -o "{apk_filename}" "{url}"')
           EOF
           
           python prepare.py
 
-      # 2. 创建 GitHub Release 并上传附件
       - name: Create Release and Upload Asset
         id: release
         uses: softprops/action-gh-release@v3
         with:
-          # Tag 格式保持 包名-v版本号，与 Worker 查重逻辑一致
           tag_name: ${{ github.event.client_payload.packageName }}-v${{ env.VERSION_TAG }}
           name: ${{ env.RELEASE_NAME }}
           body: ${{ env.RELEASE_BODY }}
@@ -110,7 +103,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # 3. 使用 Bot API 发送文本和链接到 TG 频道
       - name: Send to Telegram
         env:
           BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -124,11 +116,12 @@ jobs:
           
           bot_token = os.environ["BOT_TOKEN"]
           channel_id = os.environ["CHANNEL_ID"]
-          msg_text = os.environ["MESSAGE_TEXT"]
+          # 使用 strip() 去掉末尾多余的空行
+          msg_text = os.environ["MESSAGE_TEXT"].strip() 
           release_url = os.environ["RELEASE_URL"]
           
-          # 拼接最终的 TG 消息
-          final_msg = msg_text + f"\n⬇️ <b>GitHub 备份下载：</b> <a href=\"{release_url}\">点击前往 Release</a>\n"
+          # 👇 拼接最后一行 GitHub 备份链接
+          final_msg = msg_text + f"\n⬇️ <b>GitHub 备份：</b><a href=\"{release_url}\">点击前往 Release</a>\n"
           
           url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
           resp = requests.post(url, json={
