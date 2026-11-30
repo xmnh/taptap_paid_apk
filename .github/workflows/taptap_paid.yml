@@ -25,7 +25,11 @@ jobs:
         with:
           python-version: '3.10'
 
-      # 1. 解析 JSON 数据，下载文件，同时生成 TG 文本和 Release 正文
+      # 1. 安装 requests 依赖 (修复 ModuleNotFoundError 的关键)
+      - name: Install dependencies
+        run: pip install requests
+
+      # 2. 解析 JSON 数据，下载文件，同时生成 TG 文本和 Release 正文
       - name: Download APK & Prepare Message
         env:
           PAYLOAD: ${{ toJson(github.event.client_payload) }}
@@ -86,10 +90,10 @@ jobs:
           
           python prepare.py
 
-      # 2. 创建 GitHub Release 并上传附件
+      # 3. 创建 GitHub Release 并上传附件 (升级到 v3 消除警告)
       - name: Create Release and Upload Asset
         id: release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ env.VERSION_TAG }}
           name: Release ${{ env.VERSION_TAG }}
@@ -98,7 +102,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # 3. 使用 Bot API 发送文本和链接到 TG 频道
+      # 4. 使用 Bot API 发送文本和链接到 TG 频道
       - name: Send to Telegram
         env:
           BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
