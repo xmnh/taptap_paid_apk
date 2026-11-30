@@ -1,0 +1,121 @@
+name: TapTap APK Pipeline
+
+on:
+  repository_dispatch:
+    types: [taptap_update]
+  workflow_dispatch:
+
+jobs:
+  process_and_send:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: pip install telethon requests
+
+      # 1. 把传过来的 JSON 写入本地文件（防止环境变量截断或转义报错）
+      - name: Write Payload to File
+        env:
+          PAYLOAD: ${{ toJson(github.event.client_payload) }}
+        run: |
+          echo "$PAYLOAD" > payload.json
+
+      # 2. 生成独立的 Python 脚本
+      - name: Generate Python Script
+        run: |
+          cat << 'EOF' > main.py
+          import os
+          import json
+          import requests
+          import asyncio
+          from datetime import datetime
+          from telethon import TelegramClient
+          from telethon.sessions import StringSession
+          from telethon.tl.types import InputMediaDocument
+
+          # 读取 JSON 文件
+          with open('payload.json', 'r') as f:
+              payload = json.load(f)
+
+          # 解析数据
+          game_name = payload.get("gameName", "未知游戏")
+          package_name = payload.get("packageName", "未知包名")
+          v_name = payload.get("versionName", "未知")
+          v_code = payload.get("versionCode", "0")
+          size = payload.get("size", 0)
+          url = payload.get("url", "")
+          expire_ts = payload.get("expireTime", 0)
+
+          def format_size(bytes_size):
+              if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
+              return f"{bytes_size/(1024**2):.2f} MB"
+
+          def format_time(ts):
+              if ts <= 0: return "未知"
+              return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+          size_str = format_size(size)
+          expire_str = format_time(expire_ts)
+
+          text_msg = (
+              f"🎮 <b>{game_name}</b>\n"
+              f"📦 <b>包名：</b><code>{package_name}</code>\n"
+              f"🏷 <b>版本：</b>{v_name} ({v_code})\n"
+              f"📦 <b>大小：</b>{size_str}\n"
+              f"⏳ <b>过期时间：</b>{expire_str}\n"
+          )
+
+          BOT_TOKEN = os.environ.get("BOT_TOKEN")
+          CHANNEL_ID = int(os.environ.get("TG_CHANNEL_ID"))
+
+          # 分支 1：大于 2GB，直接用 Bot 发链接
+          if size > 2 * 1024 * 1024 * 1024:
+              print("文件大于 2GB，发送链接...")
+              text_msg += f"🔗 <a href=\"{url}\">点击下载原版</a>\n"
+              tg_url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+              resp = requests.post(tg_url, json={"chat_id": CHANNEL_ID, "text": text_msg, "parse_mode": "HTML"})
+              print("发送结果:", resp.text)
+              exit(0)
+
+          # 分支 2：小于 2GB，用 Userbot 下载并直发频道
+          print(f"文件 {size_str}，开始下载...")
+          os.system(f'curl -L -o game.apk "{url}"')
+
+          print("下载完成，准备通过 Telethon 上传至频道...")
+          api_id = int(os.environ.get("TG_API_ID"))
+          api_hash = os.environ.get("TG_API_HASH")
+          session_str = os.environ.get("TG_SESSION")
+
+          async def upload_to_channel():
+              async with TelegramClient(StringSession(session_str), api_id, api_hash) as client:
+                  uploaded = await client.upload_file("game.apk", part_size_kb=512 * 1024)
+                  await client.send_file(
+                      CHANNEL_ID, 
+                      file=InputMediaDocument(uploaded),
+                      caption=text_msg,
+                      parse_mode="html",
+                      force_document=True
+                  )
+                  print("✅ Userbot 直接发送到频道成功！")
+
+          if __name__ == "__main__":
+              asyncio.run(upload_to_channel())
+          EOF
+
+      # 3. 运行 Python 脚本
+      - name: Run Python Script
+        env:
+          TZ: Asia/Shanghai
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+          BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        run: python main.py
