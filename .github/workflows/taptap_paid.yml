@@ -58,7 +58,9 @@ jobs:
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
           apk_filename = f"{package_name}-{v_code}.apk"
-          release_name = f"{game_name} - {v_name} ({v_code})"
+          
+          # 👇 修改标题：去掉包名，只保留 游戏名_版本(版本号)
+          release_name = f"{game_name}_{v_name}({v_code})"
           
           # 写入环境变量
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
@@ -66,22 +68,24 @@ jobs:
               f.write(f"VERSION_TAG={v_code}\n")
               f.write(f"RELEASE_NAME={release_name}\n")
               
-              # TG HTML 文本
+              # 👇 修改 TG HTML 文本 (增加空行，修改图标)
               f.write("MESSAGE_TEXT<<EOF\n")
-              f.write(f"🎮 <b>{game_name}</b>\n")
-              f.write(f"📦 <b>包名：</b><code>{package_name}</code>\n")
-              f.write(f"🏷 <b>版本：</b>{v_name} ({v_code})\n")
-              f.write(f"📦 <b>大小：</b>{size_str}\n")
-              f.write(f"⏳ <b>原始链接过期时间：</b>{expire_str}\n")
-              f.write(f"🔗 <b>原始下载链接：</b><a href=\"{url}\">点击直达 TapTap CDN</a>\n")
+              f.write(f"{release_name}\n\n")
+              f.write(f"🎮 <b>{game_name}</b>\n\n")
+              f.write(f"📦 <b>包名：</b> <code>{package_name}</code>\n\n")
+              f.write(f"🏷 <b>版本：</b> {v_name} ({v_code})\n\n")
+              f.write(f"💾 <b>大小：</b> {size_str}\n\n")
+              f.write(f"⏳ <b>原始链接过期时间：</b> {expire_str}\n\n")
+              f.write(f"🔗 <b>原始下载链接：</b> <a href=\"{url}\">点击直达 TapTap CDN</a>\n")
               f.write("EOF\n")
               
-              # Release Markdown 文本
+              # 👇 修改 Release Markdown 文本 (增加空行，修改图标)
               f.write("RELEASE_BODY<<EOF\n")
+              f.write(f"{release_name}\n\n")
               f.write(f"🎮 **{game_name}**\n\n")
               f.write(f"📦 **包名：** `{package_name}`\n\n")
               f.write(f"🏷 **版本：** {v_name} ({v_code})\n\n")
-              f.write(f"📦 **大小：** {size_str}\n\n")
+              f.write(f"💾 **大小：** {size_str}\n\n")
               f.write(f"⏳ **原始链接过期时间：** {expire_str}\n\n")
               f.write(f"🔗 **原始下载链接：** [点击直达 TapTap CDN]({url})\n\n")
               f.write("EOF\n")
@@ -98,7 +102,7 @@ jobs:
         id: release
         uses: softprops/action-gh-release@v3
         with:
-          # Tag 名称：包名-v版本号，与 Worker 的查询逻辑保持一致
+          # Tag 格式保持 包名-v版本号，与 Worker 查重逻辑一致
           tag_name: ${{ github.event.client_payload.packageName }}-v${{ env.VERSION_TAG }}
           name: ${{ env.RELEASE_NAME }}
           body: ${{ env.RELEASE_BODY }}
@@ -123,8 +127,8 @@ jobs:
           msg_text = os.environ["MESSAGE_TEXT"]
           release_url = os.environ["RELEASE_URL"]
           
-          # 拼接最终的 TG 消息，同时包含 TapTap 原始链接（在 msg_text 里）和 GitHub 链接
-          final_msg = msg_text + f"⬇️ <b>GitHub 备份下载：</b><a href=\"{release_url}\">点击前往 Release</a>\n"
+          # 拼接最终的 TG 消息
+          final_msg = msg_text + f"\n⬇️ <b>GitHub 备份下载：</b> <a href=\"{release_url}\">点击前往 Release</a>\n"
           
           url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
           resp = requests.post(url, json={
