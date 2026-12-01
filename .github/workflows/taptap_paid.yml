@@ -49,7 +49,6 @@ jobs:
               if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
               return f"{bytes_size/(1024**2):.2f} MB"
 
-          # 👇 修复时区：强制转换为东八区（UTC+8）北京时间
           def format_time(ts):
               if ts <= 0: return "未知"
               tz = timezone(timedelta(hours=8))
@@ -60,39 +59,48 @@ jobs:
           apk_filename = f"{package_name}-{v_code}.apk"
           release_name = f"{game_name}_{v_name}({v_code})"
           
-          # 写入环境变量
+          # 判断是否大于 2GB
+          is_large = size > 2 * 1024 * 1024 * 1024
+          
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write(f"APK_FILENAME={apk_filename}\n")
               f.write(f"VERSION_TAG={v_code}\n")
               f.write(f"RELEASE_NAME={release_name}\n")
+              f.write(f"IS_LARGE_FILE={'true' if is_large else 'false'}\n")
+              f.write(f"PACKAGE_NAME={package_name}\n")
               
-              # 👇 严格按照你的要求排版
               f.write("MESSAGE_TEXT<<EOF\n")
               f.write(f"🎮 <b>游戏：</b>{game_name}\n")
               f.write(f"📦 <b>包名：</b>{package_name}\n")
-              f.write(f"🏷 <b>版本：</b>{v_name} ({v_code})\n")
+              f.write(f"🔖 <b>版本：</b>{v_name} ({v_code})\n")
               f.write(f"💾 <b>大小：</b>{size_str}\n")
-              f.write(f"🔗 <b>原始下载：</b><a href=\"{url}\">点击下载 TapTap CDN</a>\n")
-              f.write(f"⏳ <b>过期时间（原始）：</b>{expire_str}\n")
+              
+              if is_large:
+                  f.write(f"⚠️ <b>提示：</b>游戏安装包大于 2GB，无法提供 GitHub 备份，请在有效期内使用官源下载。\n")
+                  
+              f.write(f"🔗 <b>官源(无需VPN)：</b><a href=\"{url}\">点击下载</a>\n")
+              f.write(f"⏳ <b>过期时间(官源)：</b>{expire_str}\n")
               f.write("EOF\n")
               
-              # Release Markdown 同步调整
-              f.write("RELEASE_BODY<<EOF\n")
-              f.write(f"🎮 **游戏：** {game_name}\n\n")
-              f.write(f"📦 **包名：** `{package_name}`\n\n")
-              f.write(f"🏷 **版本：** {v_name} ({v_code})\n\n")
-              f.write(f"💾 **大小：** {size_str}\n\n")
-              f.write(f"🔗 **原始下载：** [点击下载 TapTap CDN]({url})\n\n")
-              f.write(f"⏳ **过期时间（原始）：** {expire_str}\n\n")
-              f.write("EOF\n")
-
-          print(f"开始下载: {url}")
-          os.system(f'curl -L -o "{apk_filename}" "{url}"')
+              if not is_large:
+                  f.write("RELEASE_BODY<<EOF\n")
+                  f.write(f"🎮 **游戏：** {game_name}\n\n")
+                  f.write(f"📦 **包名：** `{package_name}`\n\n")
+                  f.write(f"🔖 **版本：** {v_name} ({v_code})\n\n")
+                  f.write(f"💾 **大小：** {size_str}\n\n")
+                  f.write(f"🔗 **官源(无需VPN)** [点击下载]({url})\n\n")
+                  f.write(f"⏳ **过期时间(官源)：** {expire_str}\n\n")
+                  f.write("EOF\n")
+                  print(f"文件小于 2GB，开始下载: {url}")
+                  os.system(f'curl -L -o "{apk_filename}" "{url}"')
+              else:
+                  print(f"文件 {size_str} 超过 2GB，跳过下载步骤。")
           EOF
           
           python prepare.py
 
       - name: Create Release and Upload Asset
+        if: env.IS_LARGE_FILE != 'true'
         id: release
         uses: softprops/action-gh-release@v3
         with:
@@ -108,7 +116,11 @@ jobs:
           BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
           MESSAGE_TEXT: ${{ env.MESSAGE_TEXT }}
-          RELEASE_URL: ${{ steps.release.outputs.url }}
+          IS_LARGE_FILE: ${{ env.IS_LARGE_FILE }}
+          APK_FILENAME: ${{ env.APK_FILENAME }}
+          PACKAGE_NAME: ${{ env.PACKAGE_NAME }}
+          VERSION_TAG: ${{ env.VERSION_TAG }}
+          GITHUB_REPO: ${{ github.repository }} # 👈 自动获取当前仓库名 (例如 xmnh/taptap_paid_apk)
         run: |
           cat << 'EOF' > send.py
           import os
@@ -116,12 +128,23 @@ jobs:
           
           bot_token = os.environ["BOT_TOKEN"]
           channel_id = os.environ["CHANNEL_ID"]
-          # 使用 strip() 去掉末尾多余的空行
           msg_text = os.environ["MESSAGE_TEXT"].strip() 
-          release_url = os.environ["RELEASE_URL"]
+          is_large = os.environ.get("IS_LARGE_FILE") == "true"
           
-          # 👇 拼接最后一行 GitHub 备份链接
-          final_msg = msg_text + f"\n⬇️ <b>GitHub 备份：</b><a href=\"{release_url}\">点击前往 Release</a>\n"
+          if not is_large:
+              # 👇 拼接 GitHub Release 文件的真实下载直链
+              repo = os.environ["GITHUB_REPO"]
+              apk_name = os.environ["APK_FILENAME"]
+              pkg_name = os.environ["PACKAGE_NAME"]
+              v_code = os.environ["VERSION_TAG"]
+              
+              # 格式: https://github.com/用户名/仓库名/releases/download/标签名/文件名
+              direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
+              
+              # 把直链塞进消息里
+              final_msg = msg_text + f"\n📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>\n"
+          else:
+              final_msg = msg_text + "\n"
           
           url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
           resp = requests.post(url, json={
