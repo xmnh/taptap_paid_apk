@@ -45,7 +45,7 @@ jobs:
           url = payload.get("url", "")
           expire_ts = payload.get("expireTime", 0)
           message_id = payload.get("message_id", "")
-          publish_time = payload.get("publishTime", "") # 获取 CF 传来的发布时间
+          publish_time = payload.get("publishTime", "") 
           
           apk_filename = f"{package_name}-{v_code}.apk"
           
@@ -67,7 +67,6 @@ jobs:
               f.write(f"MESSAGE_ID={message_id}\n")
               f.write(f"PUBLISH_TIME={publish_time}\n") 
               
-              # 写入 Release 页面的 Markdown
               f.write("RELEASE_BODY<<EOF\n")
               f.write(f"🕒 **发布时间：** {publish_time} (北京时间)\n\n")
               f.write(f"🎮 **游戏：** {game_name}\n\n")
@@ -114,6 +113,8 @@ jobs:
           cat << 'EOF' > send.py
           import os
           import requests
+          from requests.adapters import HTTPAdapter
+          from urllib3.util.retry import Retry
           from datetime import datetime, timezone, timedelta
           
           bot_token = os.environ["BOT_TOKEN"]
@@ -138,7 +139,6 @@ jobs:
           v_code = os.environ["VERSION_TAG"]
           apk_url = os.environ["APK_URL"]
           
-          # 1. 重新拼装基础消息（必须与 CF 的排版保持绝对一致）
           msg_text = f"🕒 <b>发布时间：</b>{publish_time}\n" \
                      f"🎮 <b>游戏：</b>{game_name}\n" \
                      f"📦 <b>包名：</b>{pkg_name}\n" \
@@ -147,23 +147,33 @@ jobs:
                      f"🔗 <b>官源(无需VPN)：</b><a href=\"{apk_url}\">点击下载</a>\n" \
                      f"⏳ <b>过期时间(官源)：</b>{expire_str}"
                      
-          # 2. 拼接 GitHub 文件下载直链
           repo = os.environ["GITHUB_REPO"]
           apk_name = os.environ["APK_FILENAME"]
           direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
           
-          # 3. 添加备份链接并请求修改
           final_msg = msg_text + f"\n📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>"
           
+          # 👇 设置自动重试策略：修改为 2 次
+          session = requests.Session()
+          retries = Retry(total=2, backoff_factor=5, status_forcelist=[500, 502, 503, 504])
+          session.mount('https://', HTTPAdapter(max_retries=retries))
+          
           url = f"https://api.telegram.org/bot{bot_token}/editMessageText"
-          resp = requests.post(url, json={
+          payload = {
               "chat_id": channel_id,
               "message_id": int(message_id),
               "text": final_msg,
               "parse_mode": "HTML",
               "link_preview_options": {"is_disabled": False}
-          })
-          print("TG修改消息结果:", resp.text)
+          }
+          
+          try:
+              print("正在请求 Telegram API 修改消息...")
+              # 增加 20 秒超时
+              resp = session.post(url, json=payload, timeout=20)
+              print("TG修改消息结果:", resp.text)
+          except requests.exceptions.RequestException as e:
+              print("【严重网络错误】修改消息失败，由于基础消息已发送，此处不中断任务。错误信息:", e)
           EOF
           
           python send.py
