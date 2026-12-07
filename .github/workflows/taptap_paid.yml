@@ -25,17 +25,34 @@ jobs:
           python-version: '3.10'
 
       - name: Install dependencies
-        run: pip install requests
+        run: pip install telethon requests
 
-      - name: Download APK & Create Release
+      - name: Download APK & Upload via Telethon
         env:
           PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          API_ID: ${{ secrets.TG_USER_API_ID }}
+          API_HASH: ${{ secrets.TG_USER_API_HASH }}
+          SESSION: ${{ secrets.TG_USER_SESSION }}
+          CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
-          cat << 'EOF' > prepare.py
+          cat << 'EOF' > upload.py
           import os
           import json
+          import asyncio
           from datetime import datetime, timezone, timedelta
-          
+          from telethon import TelegramClient
+          from telethon.sessions import StringSession
+          from telethon.tl.types import InputMediaDocument
+
+          # 1. 读取环境变量
+          api_id = int(os.environ["API_ID"])
+          api_hash = os.environ["API_HASH"]
+          session_str = os.environ["SESSION"]
+          channel_id = int(os.environ["CHANNEL_ID"])
+          repo = os.environ["GITHUB_REPO"]
+
+          # 2. 解析 Payload
           payload = json.loads(os.environ["PAYLOAD"])
           package_name = payload.get("packageName", "未知包名")
           v_code = payload.get("versionCode", "0")
@@ -44,15 +61,14 @@ jobs:
           size = payload.get("size", 0)
           url = payload.get("url", "")
           expire_ts = payload.get("expireTime", 0)
-          message_id = payload.get("message_id", "")
-          publish_time = payload.get("publishTime", "") 
+          publish_time = payload.get("publishTime", "")
           
           apk_filename = f"{package_name}-{v_code}.apk"
           
           def format_size(bytes_size):
               if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
               return f"{bytes_size/(1024**2):.2f} MB"
-              
+
           tz = timezone(timedelta(hours=8))
           def format_time(ts):
               if ts <= 0: return "未知"
@@ -60,31 +76,62 @@ jobs:
 
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
-          
+
+          # 3. 拼装 GitHub 备份直链 (用于直接填在消息里)
+          direct_url = f"https://github.com/{repo}/releases/download/{package_name}-v{v_code}/{apk_filename}"
+
+          # 4. 拼装消息文本
+          caption = (
+              f"🕒 <b>发布时间：</b>{publish_time}\n"
+              f"🎮 <b>游戏：</b>{game_name}\n"
+              f"📦 <b>包名：</b>{package_name}\n"
+              f"🔖 <b>版本：</b>{v_name} ({v_code})\n"
+              f"💾 <b>大小：</b>{size_str}\n"
+              f"🔗 <b>官源(无需VPN)：</b><a href=\"{url}\">点击下载</a>\n"
+              f"⏳ <b>过期时间(官源)：</b>{expire_str}\n"
+              f"📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>"
+          )
+
+          # 5. 下载 APK
+          print(f"开始下载: {url}")
+          os.system(f'curl -L -o "{apk_filename}" "{url}"')
+
+          # 6. Telethon 登录并发送文件
+          async def upload_to_channel():
+              async with TelegramClient(StringSession(session_str), api_id, api_hash) as client:
+                  print(f"正在上传 {apk_filename} 到频道...")
+                  # 强制大文件分块上传
+                  uploaded = await client.upload_file(apk_filename, part_size_kb=512 * 1024)
+                  
+                  await client.send_file(
+                      channel_id,
+                      file=InputMediaDocument(uploaded),
+                      caption=caption,
+                      parse_mode='html',
+                      force_document=True
+                  )
+                  print("✅ 文件上传并发送成功！")
+
+          asyncio.run(upload_to_channel())
+
+          # 7. 写入环境变量供后续 Release 步骤使用
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write(f"APK_FILENAME={apk_filename}\n")
               f.write(f"VERSION_TAG={v_code}\n")
-              f.write(f"MESSAGE_ID={message_id}\n")
-              f.write(f"PUBLISH_TIME={publish_time}\n") 
-              
               f.write("RELEASE_BODY<<EOF\n")
-              f.write(f"🕒 **发布时间：** {publish_time} (北京时间)\n\n")
+              f.write(f"🕒 **发布时间：** {publish_time}\n\n")
               f.write(f"🎮 **游戏：** {game_name}\n\n")
               f.write(f"📦 **包名：** `{package_name}`\n\n")
               f.write(f"🔖 **版本：** {v_name} ({v_code})\n\n")
               f.write(f"💾 **大小：** {size_str}\n\n")
               f.write(f"🔗 **官源(无需VPN)：** [点击下载]({url})\n\n")
-              f.write(f"⏳ **过期时间(官源)：** {expire_str}\n\n")
               f.write("EOF\n")
-
-          print(f"开始下载: {url}")
-          os.system(f'curl -L -o "{apk_filename}" "{url}"')
           EOF
           
-          python prepare.py
+          python upload.py
 
+      # 8. 创建 GitHub Release 作为防抖标记和备份
       - name: Create Release and Upload Asset
-        id: release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event.client_payload.packageName }}-v${{ env.VERSION_TAG }}
@@ -93,87 +140,3 @@ jobs:
           files: ${{ env.APK_FILENAME }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Edit Telegram Message
-        env:
-          BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
-          MESSAGE_ID: ${{ env.MESSAGE_ID }}
-          PUBLISH_TIME: ${{ env.PUBLISH_TIME }}
-          APK_FILENAME: ${{ env.APK_FILENAME }}
-          PACKAGE_NAME: ${{ github.event.client_payload.packageName }}
-          VERSION_TAG: ${{ github.event.client_payload.versionCode }}
-          GITHUB_REPO: ${{ github.repository }}
-          GAME_NAME: ${{ github.event.client_payload.gameName }}
-          V_NAME: ${{ github.event.client_payload.versionName }}
-          SIZE: ${{ github.event.client_payload.size }}
-          EXPIRE_TS: ${{ github.event.client_payload.expireTime }}
-          APK_URL: ${{ github.event.client_payload.url }}
-        run: |
-          cat << 'EOF' > send.py
-          import os
-          import requests
-          from requests.adapters import HTTPAdapter
-          from urllib3.util.retry import Retry
-          from datetime import datetime, timezone, timedelta
-          
-          bot_token = os.environ["BOT_TOKEN"]
-          channel_id = os.environ["CHANNEL_ID"]
-          message_id = os.environ["MESSAGE_ID"]
-          publish_time = os.environ["PUBLISH_TIME"]
-          
-          if not message_id:
-              print("未找到 message_id，跳过编辑。")
-              exit(0)
-              
-          size = int(os.environ.get("SIZE", 0))
-          size_str = f"{size/(1024**3):.2f} GB" if size >= 1024**3 else f"{size/(1024**2):.2f} MB"
-          
-          tz = timezone(timedelta(hours=8))
-          expire_ts = int(os.environ.get("EXPIRE_TS", 0))
-          expire_str = "未知" if expire_ts <= 0 else datetime.fromtimestamp(expire_ts, tz).strftime("%Y-%m-%d %H:%M:%S")
-          
-          game_name = os.environ["GAME_NAME"]
-          pkg_name = os.environ["PACKAGE_NAME"]
-          v_name = os.environ["V_NAME"]
-          v_code = os.environ["VERSION_TAG"]
-          apk_url = os.environ["APK_URL"]
-          
-          msg_text = f"🕒 <b>发布时间：</b>{publish_time}\n" \
-                     f"🎮 <b>游戏：</b>{game_name}\n" \
-                     f"📦 <b>包名：</b>{pkg_name}\n" \
-                     f"🔖 <b>版本：</b>{v_name} ({v_code})\n" \
-                     f"💾 <b>大小：</b>{size_str}\n" \
-                     f"🔗 <b>官源(无需VPN)：</b><a href=\"{apk_url}\">点击下载</a>\n" \
-                     f"⏳ <b>过期时间(官源)：</b>{expire_str}"
-                     
-          repo = os.environ["GITHUB_REPO"]
-          apk_name = os.environ["APK_FILENAME"]
-          direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
-          
-          final_msg = msg_text + f"\n📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>"
-          
-          # 👇 设置自动重试策略：修改为 2 次
-          session = requests.Session()
-          retries = Retry(total=2, backoff_factor=5, status_forcelist=[500, 502, 503, 504])
-          session.mount('https://', HTTPAdapter(max_retries=retries))
-          
-          url = f"https://api.telegram.org/bot{bot_token}/editMessageText"
-          payload = {
-              "chat_id": channel_id,
-              "message_id": int(message_id),
-              "text": final_msg,
-              "parse_mode": "HTML",
-              "link_preview_options": {"is_disabled": False}
-          }
-          
-          try:
-              print("正在请求 Telegram API 修改消息...")
-              # 增加 20 秒超时
-              resp = session.post(url, json=payload, timeout=20)
-              print("TG修改消息结果:", resp.text)
-          except requests.exceptions.RequestException as e:
-              print("【严重网络错误】修改消息失败，由于基础消息已发送，此处不中断任务。错误信息:", e)
-          EOF
-          
-          python send.py
