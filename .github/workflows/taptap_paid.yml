@@ -107,14 +107,12 @@ jobs:
           RELEASE_TITLE="${{ env.GAME_NAME }}_${{ env.V_NAME }}(${{ env.VERSION_TAG }})"
           
           echo "正在创建 Release: $TAG_NAME ..."
-          # 尝试创建 Release (如果已存在则忽略报错)
           gh release create "$TAG_NAME" \
             --title "$RELEASE_TITLE" \
             --notes "${{ env.RELEASE_BODY }}" \
             --repo "${{ github.repository }}" 2>/dev/null || true
             
           echo "📤 开始上传附件至 GitHub Release..."
-          # 使用 --clobber 覆盖可能存在的残留文件，失败则直接退出返回 exit 1
           gh release upload "$TAG_NAME" "${{ env.APK_FILENAME }}" --clobber --repo "${{ github.repository }}"
           
           if [ $? -eq 0 ]; then
@@ -218,25 +216,16 @@ jobs:
           api_hash = os.environ["API_HASH"]
           session_str = os.environ["SESSION"]
           
-          # 进度回调函数：按每 10% 输出日志
-          def progress_callback(current, total):
-              percent = int(current * 100 / total)
-              if percent % 10 == 0 and percent != getattr(progress_callback, "last_percent", -1):
-                  progress_callback.last_percent = percent
-                  current_mb = current / (1024 * 1024)
-                  total_mb = total / (1024 * 1024)
-                  print(f"📤 上传进度: {percent}% ({current_mb:.1f}MB / {total_mb:.1f}MB)")
-          
           async def upload_pure_file():
               async with TelegramClient(StringSession(session_str), api_id, api_hash, connection_retries=5, timeout=60) as client:
                   print(f"开始上传文件: {apk_name} ...")
+                  # 👇 去除了 progress_callback 参数
                   await client.send_file(
                       int(channel_id),
                       apk_name,
                       force_document=True,
                       caption="", 
-                      workers=4,  
-                      progress_callback=progress_callback 
+                      workers=4
                   )
                   print("✅ 文件上传并发送成功！")
 
