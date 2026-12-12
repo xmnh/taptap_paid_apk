@@ -27,7 +27,6 @@ jobs:
       - name: Install dependencies
         run: pip install telethon requests
 
-      # 1. 下载 APK 并准备环境变量
       - name: Download APK & Prepare Environment
         env:
           PAYLOAD: ${{ toJson(github.event.client_payload) }}
@@ -38,6 +37,7 @@ jobs:
           from datetime import datetime
           from zoneinfo import ZoneInfo
           
+          print("=== 1. 开始解析 Payload 数据 ===")
           payload = json.loads(os.environ["PAYLOAD"])
           package_name = payload.get("packageName", "未知包名")
           v_code = payload.get("versionCode", "0")
@@ -49,7 +49,10 @@ jobs:
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
           
-          apk_filename = f"{package_name}-{v_code}.apk"
+          # 👇 文件名生成逻辑：游戏名_版本名(版本号).apk
+          safe_game_name = game_name.replace('/', '_').replace('\\', '_')
+          safe_v_name = v_name.replace('/', '_').replace('\\', '_')
+          apk_filename = f"{safe_game_name}_{safe_v_name}({v_code}).apk"
           
           def format_size(bytes_size):
               if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
@@ -57,7 +60,7 @@ jobs:
 
           tz = ZoneInfo("Asia/Shanghai")
           def format_time(ts):
-              if ts <= 0: return "未知"
+              if ts <= 0: return "未知(默认2小时)"
               return datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d %H:%M:%S")
 
           size_str = format_size(size)
@@ -78,13 +81,15 @@ jobs:
               f.write(f"🔗 **官源(无需VPN)：** [点击下载]({url})\n\n")
               f.write("EOF\n")
 
-          print(f"开始下载: {url}")
+          print(f"=== 2. 开始下载 APK ===")
+          print(f"下载链接: {url}")
+          print(f"保存文件名: {apk_filename}")
           os.system(f'curl -L -o "{apk_filename}" "{url}"')
+          print("=== 下载完成 ===")
           EOF
           
           python prepare.py
 
-      # 2. 优先备份到 GitHub Release
       - name: Create Release and Upload Asset
         id: release
         uses: softprops/action-gh-release@v3
@@ -96,7 +101,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # 3. 修改 CF 消息 + 尝试上传纯文件（失败不影响整体状态）
       - name: Update Message & Upload File to TG
         env:
           BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -125,9 +129,7 @@ jobs:
           from telethon import TelegramClient
           from telethon.sessions import StringSession
 
-          # =====================================
-          # 1. 使用 Bot API 修改 CF 的文本消息
-          # =====================================
+          print("=== 1. 正在更新 TG 频道的文本消息 ===")
           bot_token = os.environ["BOT_TOKEN"]
           channel_id = os.environ["CHANNEL_ID"]
           message_id = os.environ["MESSAGE_ID"]
@@ -138,7 +140,7 @@ jobs:
           
           tz = ZoneInfo("Asia/Shanghai")
           expire_ts = int(os.environ.get("EXPIRE_TS", 0))
-          expire_str = "未知" if expire_ts <= 0 else datetime.fromtimestamp(expire_ts, tz).strftime("%Y-%m-%d %H:%M:%S")
+          expire_str = "未知(默认2小时)" if expire_ts <= 0 else datetime.fromtimestamp(expire_ts, tz).strftime("%Y-%m-%d %H:%M:%S")
           
           game_name = os.environ["GAME_NAME"]
           pkg_name = os.environ["PACKAGE_NAME"]
@@ -148,6 +150,7 @@ jobs:
           repo = os.environ["GITHUB_REPO"]
           apk_name = os.environ["APK_FILENAME"]
           
+          # 自动读取新规则的文件名拼直链
           direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
           
           final_msg = (
@@ -162,42 +165,44 @@ jobs:
           )
           
           if message_id:
-              print("正在更新 CF 的提示消息...")
-              requests.post(f"https://api.telegram.org/bot{bot_token}/editMessageText", json={
+              print("正在请求 Telegram Bot API 进行消息编辑...")
+              resp = requests.post(f"https://api.telegram.org/bot{bot_token}/editMessageText", json={
                   "chat_id": channel_id, "message_id": int(message_id),
                   "text": final_msg, "parse_mode": "HTML",
                   "link_preview_options": {"is_disabled": True}
               })
+              if not resp.ok:
+                  print(f"⚠️ 文本更新失败: {resp.text}")
           else:
+              print("未找到 message_id，改为发送新消息。")
               requests.post(f"https://api.telegram.org/bot{bot_token}/sendMessage", json={
                   "chat_id": channel_id, "text": final_msg, "parse_mode": "HTML",
                   "link_preview_options": {"is_disabled": True}
               })
+          print("✅ 文本消息处理完毕。")
 
-          # =====================================
-          # 2. 使用 Telethon 上传纯文件 (带异常捕获)
-          # =====================================
+          print("\n=== 2. 正在尝试通过 Userbot 上传文件本体 ===")
           api_id = int(os.environ["API_ID"])
           api_hash = os.environ["API_HASH"]
           session_str = os.environ["SESSION"]
           
           async def upload_pure_file():
-              async with TelegramClient(StringSession(session_str), api_id, api_hash) as client:
-                  print(f"正在将纯文件 {apk_name} 发送到频道...")
+              async with TelegramClient(StringSession(session_str), api_id, api_hash, connection_retries=5, timeout=60) as client:
+                  print(f"开始上传: {apk_name} ...")
                   await client.send_file(
                       int(channel_id),
                       apk_name,
                       force_document=True,
-                      caption=""
+                      caption="", 
+                      workers=4   
                   )
-                  print("✅ 文件发送成功！")
+                  print("✅ 文件上传并发送成功！")
 
-          # 👇 关键：使用 try...except 捕获 Telethon 的报错，保证 Actions 不红
           try:
               asyncio.run(upload_pure_file())
           except Exception as e:
-              print(f"⚠️ Telethon 上传纯文件失败！错误信息: {e}")
-              print("⚠️ 但是 GitHub Release 已经备份成功，且文本消息已包含下载链接，因此任务判定为成功。")
+              print(f"⚠️ Telethon 上传失败！错误信息: {e}")
+              print("⚠️ 但是 GitHub Release 已备份成功，且文本消息中已包含所有下载链接，任务判定为成功。")
           EOF
           
           python finalize.py
