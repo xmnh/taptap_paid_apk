@@ -27,6 +27,7 @@ jobs:
       - name: Install dependencies
         run: pip install telethon requests
 
+      # 阶段 1：解析数据、生成文件名、下载 APK
       - name: Download APK & Prepare Environment
         env:
           PAYLOAD: ${{ toJson(github.event.client_payload) }}
@@ -37,7 +38,7 @@ jobs:
           from datetime import datetime
           from zoneinfo import ZoneInfo
           
-          print("=== 1. 开始解析 Payload 数据 ===")
+          print("=== [阶段 1] 开始解析 Payload 数据 ===")
           payload = json.loads(os.environ["PAYLOAD"])
           package_name = payload.get("packageName", "未知包名")
           v_code = payload.get("versionCode", "0")
@@ -49,11 +50,12 @@ jobs:
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
           
-          # 👇 文件名生成逻辑：游戏名_版本名(版本号).apk
+          # 清洗文件名：格式为 游戏名_版本名(版本号).apk
           safe_game_name = game_name.replace('/', '_').replace('\\', '_')
           safe_v_name = v_name.replace('/', '_').replace('\\', '_')
           apk_filename = f"{safe_game_name}_{safe_v_name}({v_code}).apk"
           
+          # 格式化辅助函数
           def format_size(bytes_size):
               if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
               return f"{bytes_size/(1024**2):.2f} MB"
@@ -66,11 +68,14 @@ jobs:
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
           
+          # 将变量写入 GITHUB_ENV 供后续步骤共享
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write(f"APK_FILENAME={apk_filename}\n")
               f.write(f"VERSION_TAG={v_code}\n")
               f.write(f"MESSAGE_ID={message_id}\n")
               f.write(f"PUBLISH_TIME={publish_time}\n") 
+              f.write(f"GAME_NAME={game_name}\n")
+              f.write(f"V_NAME={v_name}\n")
               
               f.write("RELEASE_BODY<<EOF\n")
               f.write(f"🕒 **发布时间：** {publish_time}\n\n")
@@ -81,26 +86,45 @@ jobs:
               f.write(f"🔗 **官源(无需VPN)：** [点击下载]({url})\n\n")
               f.write("EOF\n")
 
-          print(f"=== 2. 开始下载 APK ===")
-          print(f"下载链接: {url}")
-          print(f"保存文件名: {apk_filename}")
+          print("=== [阶段 2] 开始下载 APK 文件 ===")
+          print(f"源下载链接: {url}")
+          print(f"保存至本地: {apk_filename}")
           os.system(f'curl -L -o "{apk_filename}" "{url}"')
-          print("=== 下载完成 ===")
+          print("✅ APK 文件下载完成！")
           EOF
           
           python prepare.py
 
+      # 阶段 2：创建 GitHub Release 备份（只尝试 1 次，失败不影响整体）
       - name: Create Release and Upload Asset
         id: release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.event.client_payload.packageName }}-v${{ env.VERSION_TAG }}
-          name: ${{ github.event.client_payload.gameName }}_${{ github.event.client_payload.versionName }}(${{ env.VERSION_TAG }})
-          body: ${{ env.RELEASE_BODY }}
-          files: ${{ env.APK_FILENAME }}
+        continue-on-error: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "=== [阶段 3] 准备上传 GitHub Release ==="
+          TAG_NAME="${{ github.event.client_payload.packageName }}-v${{ env.VERSION_TAG }}"
+          RELEASE_TITLE="${{ env.GAME_NAME }}_${{ env.V_NAME }}(${{ env.VERSION_TAG }})"
+          
+          echo "正在创建 Release: $TAG_NAME ..."
+          # 尝试创建 Release (如果已存在则忽略报错)
+          gh release create "$TAG_NAME" \
+            --title "$RELEASE_TITLE" \
+            --notes "${{ env.RELEASE_BODY }}" \
+            --repo "${{ github.repository }}" 2>/dev/null || true
+            
+          echo "📤 开始上传附件至 GitHub Release..."
+          # 使用 --clobber 覆盖可能存在的残留文件，失败则直接退出返回 exit 1
+          gh release upload "$TAG_NAME" "${{ env.APK_FILENAME }}" --clobber --repo "${{ github.repository }}"
+          
+          if [ $? -eq 0 ]; then
+            echo "✅ GitHub Release 附件上传成功！"
+          else
+            echo "❌ GitHub Release 附件上传失败！交由 TG 进行兜底。"
+            exit 1
+          fi
 
+      # 阶段 3：更新 TG 文本消息 + Telethon 发送纯文件
       - name: Update Message & Upload File to TG
         env:
           BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -119,6 +143,7 @@ jobs:
           API_ID: ${{ secrets.TG_USER_API_ID }}
           API_HASH: ${{ secrets.TG_USER_API_HASH }}
           SESSION: ${{ secrets.TG_USER_SESSION }}
+          RELEASE_STATUS: ${{ steps.release.outcome }}
         run: |
           cat << 'EOF' > finalize.py
           import os
@@ -129,11 +154,12 @@ jobs:
           from telethon import TelegramClient
           from telethon.sessions import StringSession
 
-          print("=== 1. 正在更新 TG 频道的文本消息 ===")
+          print("=== [阶段 4] 开始更新 TG 频道的文本消息 ===")
           bot_token = os.environ["BOT_TOKEN"]
           channel_id = os.environ["CHANNEL_ID"]
           message_id = os.environ["MESSAGE_ID"]
           publish_time = os.environ["PUBLISH_TIME"]
+          release_status = os.environ.get("RELEASE_STATUS", "failure")
           
           size = int(os.environ.get("SIZE", 0))
           size_str = f"{size/(1024**3):.2f} GB" if size >= 1024**3 else f"{size/(1024**2):.2f} MB"
@@ -150,7 +176,6 @@ jobs:
           repo = os.environ["GITHUB_REPO"]
           apk_name = os.environ["APK_FILENAME"]
           
-          # 自动读取新规则的文件名拼直链
           direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
           
           final_msg = (
@@ -160,41 +185,58 @@ jobs:
               f"🔖 <b>版本：</b>{v_name} ({v_code})\n"
               f"💾 <b>大小：</b>{size_str}\n"
               f"🔗 <b>官源(无需VPN)：</b><a href=\"{apk_url}\">点击下载</a>\n"
-              f"⏳ <b>过期时间(官源)：</b>{expire_str}\n"
-              f"📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>"
+              f"⏳ <b>过期时间(官源)：</b>{expire_str}"
           )
           
+          # 👇 动态判断是否拼接 GitHub 链接
+          if release_status == "success":
+              final_msg += f"\n📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>"
+          else:
+              print("⚠️ 检测到 GitHub Release 备份失败，将在消息中隐藏备份链接。")
+              final_msg += "\n❌ <b>GitHub 备份：</b><i>备份失败，请使用官源下载</i>"
+
           if message_id:
-              print("正在请求 Telegram Bot API 进行消息编辑...")
+              print("正在请求 Telegram Bot API 进行消息无痕编辑...")
               resp = requests.post(f"https://api.telegram.org/bot{bot_token}/editMessageText", json={
                   "chat_id": channel_id, "message_id": int(message_id),
                   "text": final_msg, "parse_mode": "HTML",
                   "link_preview_options": {"is_disabled": True}
               })
               if not resp.ok:
-                  print(f"⚠️ 文本更新失败: {resp.text}")
+                  print(f"⚠️ 文本更新失败，接口返回: {resp.text}")
+              else:
+                  print("✅ 文本消息更新成功！")
           else:
-              print("未找到 message_id，改为发送新消息。")
+              print("⚠️ 未找到 message_id，改为发送全新消息。")
               requests.post(f"https://api.telegram.org/bot{bot_token}/sendMessage", json={
                   "chat_id": channel_id, "text": final_msg, "parse_mode": "HTML",
                   "link_preview_options": {"is_disabled": True}
               })
-          print("✅ 文本消息处理完毕。")
 
-          print("\n=== 2. 正在尝试通过 Userbot 上传文件本体 ===")
+          print("\n=== [阶段 5] 正在尝试通过 Userbot 上传文件本体 ===")
           api_id = int(os.environ["API_ID"])
           api_hash = os.environ["API_HASH"]
           session_str = os.environ["SESSION"]
           
+          # 进度回调函数：按每 10% 输出日志
+          def progress_callback(current, total):
+              percent = int(current * 100 / total)
+              if percent % 10 == 0 and percent != getattr(progress_callback, "last_percent", -1):
+                  progress_callback.last_percent = percent
+                  current_mb = current / (1024 * 1024)
+                  total_mb = total / (1024 * 1024)
+                  print(f"📤 上传进度: {percent}% ({current_mb:.1f}MB / {total_mb:.1f}MB)")
+          
           async def upload_pure_file():
               async with TelegramClient(StringSession(session_str), api_id, api_hash, connection_retries=5, timeout=60) as client:
-                  print(f"开始上传: {apk_name} ...")
+                  print(f"开始上传文件: {apk_name} ...")
                   await client.send_file(
                       int(channel_id),
                       apk_name,
                       force_document=True,
                       caption="", 
-                      workers=4   
+                      workers=4,  
+                      progress_callback=progress_callback 
                   )
                   print("✅ 文件上传并发送成功！")
 
@@ -202,7 +244,7 @@ jobs:
               asyncio.run(upload_pure_file())
           except Exception as e:
               print(f"⚠️ Telethon 上传失败！错误信息: {e}")
-              print("⚠️ 但是 GitHub Release 已备份成功，且文本消息中已包含所有下载链接，任务判定为成功。")
+              print("⚠️ 但是消息文本已更新，不影响用户通过链接下载。")
           EOF
           
           python finalize.py
