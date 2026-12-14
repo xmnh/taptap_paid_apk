@@ -27,7 +27,9 @@ jobs:
       - name: Install dependencies
         run: pip install telethon requests
 
-      # 阶段 1：解析数据、下载 APK
+      # ==========================================
+      # 阶段 1：解析数据并下载 APK
+      # ==========================================
       - name: Download APK & Prepare Environment
         env:
           PAYLOAD: ${{ toJson(github.event.client_payload) }}
@@ -40,17 +42,19 @@ jobs:
           
           print("=== [阶段 1] 开始解析 Payload 数据 ===")
           payload = json.loads(os.environ["PAYLOAD"])
-          package_name = payload.get("packageName", "com.unknown").strip()
+          
+          # 提取数据
+          package_name = payload.get("packageName", "未知")
           v_code = payload.get("versionCode", "0")
-          v_name = payload.get("versionName", "未知").strip()
-          game_name = payload.get("gameName", "未知游戏").strip()
+          v_name = payload.get("versionName", "未知")
+          game_name = payload.get("gameName", "未知")
           size = payload.get("size", 0)
           url = payload.get("url", "")
           expire_ts = payload.get("expireTime", 0)
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
           
-          # 直接使用原始的游戏名和版本拼接文件名
+          # 拼接文件名：游戏名_版本名(版本号).apk
           apk_filename = f"{game_name}_{v_name}({v_code}).apk"
           
           def format_size(bytes_size):
@@ -65,6 +69,7 @@ jobs:
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
           
+          # 将变量写入 GITHUB_ENV，供后续步骤使用
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write(f"APK_FILENAME={apk_filename}\n")
               f.write(f"VERSION_TAG={v_code}\n")
@@ -91,7 +96,9 @@ jobs:
           
           python prepare.py
 
+      # ==========================================
       # 阶段 2：创建 GitHub Release 备份
+      # ==========================================
       - name: Create Release and Upload Asset
         id: release
         continue-on-error: true
@@ -102,6 +109,7 @@ jobs:
           TAG_NAME="${{ github.event.client_payload.packageName }}-v${{ env.VERSION_TAG }}"
           RELEASE_TITLE="${{ env.GAME_NAME }}_${{ env.V_NAME }}(${{ env.VERSION_TAG }})"
           
+          # 创建 Release 记录
           gh release create "$TAG_NAME" \
             --title "$RELEASE_TITLE" \
             --notes "${{ env.RELEASE_BODY }}" \
@@ -117,7 +125,9 @@ jobs:
             exit 1
           fi
 
+      # ==========================================
       # 阶段 3：更新 TG 文本消息 + Telethon 发送纯文件
+      # ==========================================
       - name: Update Message & Upload File to TG
         env:
           BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -130,8 +140,8 @@ jobs:
           GITHUB_REPO: ${{ github.repository }}
           GAME_NAME: ${{ env.GAME_NAME }}
           V_NAME: ${{ env.V_NAME }}
-          SIZE: ${{ github.event.client_payload.size }}
-          EXPIRE_TS: ${{ github.event.client_payload.expireTime }}
+          SIZE: ${{ github.event.client_payload.size || '0' }}
+          EXPIRE_TS: ${{ github.event.client_payload.expireTime || '0' }}
           APK_URL: ${{ github.event.client_payload.url }}
           API_ID: ${{ secrets.TG_USER_API_ID }}
           API_HASH: ${{ secrets.TG_USER_API_HASH }}
@@ -154,11 +164,20 @@ jobs:
           publish_time = os.environ["PUBLISH_TIME"]
           release_status = os.environ.get("RELEASE_STATUS", "failure")
           
-          size = int(os.environ.get("SIZE", 0))
-          size_str = f"{size/(1024**3):.2f} GB" if size >= 1024**3 else f"{size/(1024**2):.2f} MB"
+          # 获取并转换数值，带空字符容错处理
+          size_str_raw = os.environ.get("SIZE", "0").strip()
+          size = int(size_str_raw) if size_str_raw.isdigit() else 0
+          
+          if size == 0:
+              size_str = "未知"
+          elif size >= 1024**3:
+              size_str = f"{size/(1024**3):.2f} GB"
+          else:
+              size_str = f"{size/(1024**2):.2f} MB"
           
           tz = ZoneInfo("Asia/Shanghai")
-          expire_ts = int(os.environ.get("EXPIRE_TS", 0))
+          expire_ts_raw = os.environ.get("EXPIRE_TS", "0").strip()
+          expire_ts = int(expire_ts_raw) if expire_ts_raw.isdigit() else 0
           expire_str = "未知(默认2小时)" if expire_ts <= 0 else datetime.fromtimestamp(expire_ts, tz).strftime("%Y-%m-%d %H:%M:%S")
           
           game_name = os.environ["GAME_NAME"]
@@ -169,7 +188,6 @@ jobs:
           repo = os.environ["GITHUB_REPO"]
           apk_name = os.environ["APK_FILENAME"]
           
-          # 动态获取当前文件名去拼直链
           direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
           
           final_msg = (
@@ -182,6 +200,7 @@ jobs:
               f"⏳ <b>过期时间(官源)：</b>{expire_str}"
           )
           
+          # 根据 Release 状态决定是否追加直链
           if release_status == "success":
               final_msg += f"\n📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>"
           else:
