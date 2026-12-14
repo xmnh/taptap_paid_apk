@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: pip install telethon requests
 
-      # 阶段 1：解析数据、生成文件名、下载 APK
+      # 阶段 1：解析数据、下载 APK
       - name: Download APK & Prepare Environment
         env:
           PAYLOAD: ${{ toJson(github.event.client_payload) }}
@@ -40,22 +40,19 @@ jobs:
           
           print("=== [阶段 1] 开始解析 Payload 数据 ===")
           payload = json.loads(os.environ["PAYLOAD"])
-          package_name = payload.get("packageName", "未知包名")
+          package_name = payload.get("packageName", "com.unknown").strip()
           v_code = payload.get("versionCode", "0")
-          v_name = payload.get("versionName", "未知")
-          game_name = payload.get("gameName", "未知游戏")
+          v_name = payload.get("versionName", "未知").strip()
+          game_name = payload.get("gameName", "未知游戏").strip()
           size = payload.get("size", 0)
           url = payload.get("url", "")
           expire_ts = payload.get("expireTime", 0)
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
           
-          # 清洗文件名：格式为 游戏名_版本名(版本号).apk
-          safe_game_name = game_name.replace('/', '_').replace('\\', '_')
-          safe_v_name = v_name.replace('/', '_').replace('\\', '_')
-          apk_filename = f"{safe_game_name}_{safe_v_name}({v_code}).apk"
+          # 直接使用原始的游戏名和版本拼接文件名
+          apk_filename = f"{game_name}_{v_name}({v_code}).apk"
           
-          # 格式化辅助函数
           def format_size(bytes_size):
               if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
               return f"{bytes_size/(1024**2):.2f} MB"
@@ -68,7 +65,6 @@ jobs:
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
           
-          # 将变量写入 GITHUB_ENV 供后续步骤共享
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write(f"APK_FILENAME={apk_filename}\n")
               f.write(f"VERSION_TAG={v_code}\n")
@@ -76,6 +72,7 @@ jobs:
               f.write(f"PUBLISH_TIME={publish_time}\n") 
               f.write(f"GAME_NAME={game_name}\n")
               f.write(f"V_NAME={v_name}\n")
+              f.write(f"PKG_NAME={package_name}\n")
               
               f.write("RELEASE_BODY<<EOF\n")
               f.write(f"🕒 **发布时间：** {publish_time}\n\n")
@@ -87,7 +84,6 @@ jobs:
               f.write("EOF\n")
 
           print("=== [阶段 2] 开始下载 APK 文件 ===")
-          print(f"源下载链接: {url}")
           print(f"保存至本地: {apk_filename}")
           os.system(f'curl -L -o "{apk_filename}" "{url}"')
           print("✅ APK 文件下载完成！")
@@ -95,7 +91,7 @@ jobs:
           
           python prepare.py
 
-      # 阶段 2：创建 GitHub Release 备份（只尝试 1 次，失败不影响整体）
+      # 阶段 2：创建 GitHub Release 备份
       - name: Create Release and Upload Asset
         id: release
         continue-on-error: true
@@ -106,7 +102,6 @@ jobs:
           TAG_NAME="${{ github.event.client_payload.packageName }}-v${{ env.VERSION_TAG }}"
           RELEASE_TITLE="${{ env.GAME_NAME }}_${{ env.V_NAME }}(${{ env.VERSION_TAG }})"
           
-          echo "正在创建 Release: $TAG_NAME ..."
           gh release create "$TAG_NAME" \
             --title "$RELEASE_TITLE" \
             --notes "${{ env.RELEASE_BODY }}" \
@@ -133,8 +128,8 @@ jobs:
           PACKAGE_NAME: ${{ github.event.client_payload.packageName }}
           VERSION_TAG: ${{ github.event.client_payload.versionCode }}
           GITHUB_REPO: ${{ github.repository }}
-          GAME_NAME: ${{ github.event.client_payload.gameName }}
-          V_NAME: ${{ github.event.client_payload.versionName }}
+          GAME_NAME: ${{ env.GAME_NAME }}
+          V_NAME: ${{ env.V_NAME }}
           SIZE: ${{ github.event.client_payload.size }}
           EXPIRE_TS: ${{ github.event.client_payload.expireTime }}
           APK_URL: ${{ github.event.client_payload.url }}
@@ -174,6 +169,7 @@ jobs:
           repo = os.environ["GITHUB_REPO"]
           apk_name = os.environ["APK_FILENAME"]
           
+          # 动态获取当前文件名去拼直链
           direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
           
           final_msg = (
@@ -186,7 +182,6 @@ jobs:
               f"⏳ <b>过期时间(官源)：</b>{expire_str}"
           )
           
-          # 👇 动态判断是否拼接 GitHub 链接
           if release_status == "success":
               final_msg += f"\n📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>"
           else:
@@ -219,7 +214,6 @@ jobs:
           async def upload_pure_file():
               async with TelegramClient(StringSession(session_str), api_id, api_hash, connection_retries=5, timeout=60) as client:
                   print(f"开始上传文件: {apk_name} ...")
-                  # 👇 去除了 progress_callback 参数
                   await client.send_file(
                       int(channel_id),
                       apk_name,
