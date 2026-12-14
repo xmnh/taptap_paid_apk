@@ -28,7 +28,7 @@ jobs:
         run: pip install telethon requests
 
       # ==========================================
-      # 阶段 1：解析数据、生成双轨文件名、下载 APK
+      # 阶段 1：解析数据、下载 APK（统一使用原始文件名）
       # ==========================================
       - name: Download APK & Prepare Environment
         env:
@@ -53,11 +53,8 @@ jobs:
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
 
-          # 1. GitHub 专用文件名（纯 ASCII，防止 GitHub 吞掉中文和括号导致直链 404）
-          gh_filename = f"{package_name}-{v_code}.apk"
-
-          # 2. TG 频道专用文件名（完整保留游戏名、版本名和括号）
-          tg_filename = f"{game_name}_{v_name}({v_code}).apk"
+          # 统一使用：游戏名_版本名(版本号).apk
+          apk_filename = f"{game_name}_{v_name}({v_code}).apk"
 
           def format_size(bytes_size):
               if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
@@ -81,8 +78,7 @@ jobs:
               bf.write(f"🔗 **官源(无需VPN)：** [点击下载]({url})\n\n")
 
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
-              f.write(f"GH_APK_FILENAME={gh_filename}\n")
-              f.write(f"TG_APK_FILENAME={tg_filename}\n")
+              f.write(f"APK_FILENAME={apk_filename}\n")
               f.write(f"VERSION_TAG={v_code}\n")
               f.write(f"MESSAGE_ID={message_id}\n")
               f.write(f"PUBLISH_TIME={publish_time}\n")
@@ -92,8 +88,8 @@ jobs:
 
           print("=== [阶段 2] 开始下载 APK 文件 ===")
           print(f"源下载链接: {url}")
-          print(f"本地保存名: {gh_filename}")
-          os.system(f'curl -L -o "{gh_filename}" "{url}"')
+          print(f"本地保存名: {apk_filename}")
+          os.system(f'curl -L -o "{apk_filename}" "{url}"')
           print("✅ APK 文件下载完成！")
           EOF
 
@@ -119,7 +115,7 @@ jobs:
             --repo "${{ github.repository }}" 2>/dev/null || true
 
           echo "📤 开始上传附件至 GitHub Release..."
-          gh release upload "$TAG_NAME" "${{ env.GH_APK_FILENAME }}" --clobber --repo "${{ github.repository }}"
+          gh release upload "$TAG_NAME" "${{ env.APK_FILENAME }}" --clobber --repo "${{ github.repository }}"
 
           if [ $? -eq 0 ]; then
             echo "✅ GitHub Release 附件上传成功！"
@@ -137,8 +133,7 @@ jobs:
           CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
           MESSAGE_ID: ${{ env.MESSAGE_ID }}
           PUBLISH_TIME: ${{ env.PUBLISH_TIME }}
-          GH_APK_FILENAME: ${{ env.GH_APK_FILENAME }}
-          TG_APK_FILENAME: ${{ env.TG_APK_FILENAME }}
+          APK_FILENAME: ${{ env.APK_FILENAME }}
           PKG_NAME: ${{ env.PKG_NAME }}
           VERSION_TAG: ${{ github.event.client_payload.versionCode || '0' }}
           GITHUB_REPO: ${{ github.repository }}
@@ -189,10 +184,10 @@ jobs:
           v_code = os.environ["VERSION_TAG"]
           apk_url = os.environ["APK_URL"]
           repo = os.environ["GITHUB_REPO"]
+          apk_name = os.environ["APK_FILENAME"]
 
-          # 直链必须使用 GitHub 实际留存的纯英文附件名
-          gh_apk_name = os.environ["GH_APK_FILENAME"]
-          direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{gh_apk_name}"
+          # 直接拼接直链（不加 URL 编码）
+          direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
 
           final_msg = (
               f"🕒 <b>发布时间：</b>{publish_time}\n"
@@ -233,19 +228,12 @@ jobs:
           api_hash = os.environ["API_HASH"]
           session_str = os.environ["SESSION"]
 
-          tg_apk_name = os.environ["TG_APK_FILENAME"]
-
-          # 将本地纯英文文件名重命名为完整中文名后再上传给 TG
-          if os.path.exists(gh_apk_name):
-              print(f"重命名文件供 TG 发送: {gh_apk_name} -> {tg_apk_name}")
-              os.rename(gh_apk_name, tg_apk_name)
-
           async def upload_pure_file():
               async with TelegramClient(StringSession(session_str), api_id, api_hash, connection_retries=5, timeout=60) as client:
-                  print(f"开始上传文件: {tg_apk_name} ...")
+                  print(f"开始上传文件: {apk_name} ...")
                   await client.send_file(
                       int(channel_id),
-                      tg_apk_name,
+                      apk_name,
                       force_document=True,
                       caption="",
                       workers=4
