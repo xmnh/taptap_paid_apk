@@ -28,7 +28,7 @@ jobs:
         run: pip install telethon requests
 
       # ==========================================
-      # 阶段 1：解析数据并下载 APK
+      # 阶段 1：解析数据、生成双轨文件名、下载 APK
       # ==========================================
       - name: Download APK & Prepare Environment
         env:
@@ -39,24 +39,27 @@ jobs:
           import json
           from datetime import datetime
           from zoneinfo import ZoneInfo
-          
+
           print("=== [阶段 1] 开始解析 Payload 数据 ===")
           payload = json.loads(os.environ["PAYLOAD"])
-          
-          # 提取数据
-          package_name = payload.get("packageName", "未知")
+
+          package_name = payload.get("packageName", "unknown").strip()
           v_code = payload.get("versionCode", "0")
-          v_name = payload.get("versionName", "未知")
-          game_name = payload.get("gameName", "未知")
+          v_name = payload.get("versionName", "未知").strip()
+          game_name = payload.get("gameName", "未知").strip()
           size = payload.get("size", 0)
           url = payload.get("url", "")
           expire_ts = payload.get("expireTime", 0)
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
-          
-          # 拼接文件名：游戏名_版本名(版本号).apk
-          apk_filename = f"{game_name}_{v_name}({v_code}).apk"
-          
+
+          # 1. GitHub 专用文件名（纯 ASCII，防止 GitHub 吞掉中文和括号导致直链 404）
+          gh_pkg = package_name if (package_name.isascii() and package_name) else "unknown"
+          gh_filename = f"{gh_pkg}-{v_code}.apk"
+
+          # 2. TG 频道专用文件名（完整保留游戏名、版本名和括号）
+          tg_filename = f"{game_name}_{v_name}({v_code}).apk"
+
           def format_size(bytes_size):
               if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
               return f"{bytes_size/(1024**2):.2f} MB"
@@ -68,36 +71,37 @@ jobs:
 
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
-          
-          # 将变量写入 GITHUB_ENV，供后续步骤使用
+
+          # 写入独立的 Markdown 文件，彻底避免 Bash 将反引号当作命令执行导致包名空白
+          with open("release_body.md", "w", encoding="utf-8") as bf:
+              bf.write(f"🕒 **发布时间：** {publish_time}\n\n")
+              bf.write(f"🎮 **游戏：** {game_name}\n\n")
+              bf.write(f"📦 **包名：** `{package_name}`\n\n")
+              bf.write(f"🔖 **版本：** {v_name} ({v_code})\n\n")
+              bf.write(f"💾 **大小：** {size_str}\n\n")
+              bf.write(f"🔗 **官源(无需VPN)：** [点击下载]({url})\n\n")
+
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
-              f.write(f"APK_FILENAME={apk_filename}\n")
+              f.write(f"GH_APK_FILENAME={gh_filename}\n")
+              f.write(f"TG_APK_FILENAME={tg_filename}\n")
               f.write(f"VERSION_TAG={v_code}\n")
               f.write(f"MESSAGE_ID={message_id}\n")
-              f.write(f"PUBLISH_TIME={publish_time}\n") 
+              f.write(f"PUBLISH_TIME={publish_time}\n")
               f.write(f"GAME_NAME={game_name}\n")
               f.write(f"V_NAME={v_name}\n")
-              f.write(f"PKG_NAME={package_name}\n")
-              
-              f.write("RELEASE_BODY<<EOF\n")
-              f.write(f"🕒 **发布时间：** {publish_time}\n\n")
-              f.write(f"🎮 **游戏：** {game_name}\n\n")
-              f.write(f"📦 **包名：** `{package_name}`\n\n")
-              f.write(f"🔖 **版本：** {v_name} ({v_code})\n\n")
-              f.write(f"💾 **大小：** {size_str}\n\n")
-              f.write(f"🔗 **官源(无需VPN)：** [点击下载]({url})\n\n")
-              f.write("EOF\n")
+              f.write(f"PKG_NAME={gh_pkg}\n")
 
           print("=== [阶段 2] 开始下载 APK 文件 ===")
-          print(f"保存至本地: {apk_filename}")
-          os.system(f'curl -L -o "{apk_filename}" "{url}"')
+          print(f"源下载链接: {url}")
+          print(f"本地保存名: {gh_filename}")
+          os.system(f'curl -L -o "{gh_filename}" "{url}"')
           print("✅ APK 文件下载完成！")
           EOF
-          
+
           python prepare.py
 
       # ==========================================
-      # 阶段 2：创建 GitHub Release 备份
+      # 阶段 2：创建 GitHub Release 备份（单次尝试，失败不中断）
       # ==========================================
       - name: Create Release and Upload Asset
         id: release
@@ -106,18 +110,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "=== [阶段 3] 准备上传 GitHub Release ==="
-          TAG_NAME="${{ github.event.client_payload.packageName }}-v${{ env.VERSION_TAG }}"
+          TAG_NAME="${{ env.PKG_NAME }}-v${{ env.VERSION_TAG }}"
           RELEASE_TITLE="${{ env.GAME_NAME }}_${{ env.V_NAME }}(${{ env.VERSION_TAG }})"
-          
-          # 创建 Release 记录
+
+          echo "创建 Release 标签: $TAG_NAME ..."
           gh release create "$TAG_NAME" \
             --title "$RELEASE_TITLE" \
-            --notes "${{ env.RELEASE_BODY }}" \
+            --notes-file "release_body.md" \
             --repo "${{ github.repository }}" 2>/dev/null || true
-            
+
           echo "📤 开始上传附件至 GitHub Release..."
-          gh release upload "$TAG_NAME" "${{ env.APK_FILENAME }}" --clobber --repo "${{ github.repository }}"
-          
+          gh release upload "$TAG_NAME" "${{ env.GH_APK_FILENAME }}" --clobber --repo "${{ github.repository }}"
+
           if [ $? -eq 0 ]; then
             echo "✅ GitHub Release 附件上传成功！"
           else
@@ -134,9 +138,10 @@ jobs:
           CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
           MESSAGE_ID: ${{ env.MESSAGE_ID }}
           PUBLISH_TIME: ${{ env.PUBLISH_TIME }}
-          APK_FILENAME: ${{ env.APK_FILENAME }}
-          PACKAGE_NAME: ${{ github.event.client_payload.packageName }}
-          VERSION_TAG: ${{ github.event.client_payload.versionCode }}
+          GH_APK_FILENAME: ${{ env.GH_APK_FILENAME }}
+          TG_APK_FILENAME: ${{ env.TG_APK_FILENAME }}
+          PKG_NAME: ${{ env.PKG_NAME }}
+          VERSION_TAG: ${{ github.event.client_payload.versionCode || '0' }}
           GITHUB_REPO: ${{ github.repository }}
           GAME_NAME: ${{ env.GAME_NAME }}
           V_NAME: ${{ env.V_NAME }}
@@ -163,33 +168,33 @@ jobs:
           message_id = os.environ["MESSAGE_ID"]
           publish_time = os.environ["PUBLISH_TIME"]
           release_status = os.environ.get("RELEASE_STATUS", "failure")
-          
-          # 获取并转换数值，带空字符容错处理
+
           size_str_raw = os.environ.get("SIZE", "0").strip()
           size = int(size_str_raw) if size_str_raw.isdigit() else 0
-          
+
           if size == 0:
               size_str = "未知"
           elif size >= 1024**3:
               size_str = f"{size/(1024**3):.2f} GB"
           else:
               size_str = f"{size/(1024**2):.2f} MB"
-          
+
           tz = ZoneInfo("Asia/Shanghai")
           expire_ts_raw = os.environ.get("EXPIRE_TS", "0").strip()
           expire_ts = int(expire_ts_raw) if expire_ts_raw.isdigit() else 0
           expire_str = "未知(默认2小时)" if expire_ts <= 0 else datetime.fromtimestamp(expire_ts, tz).strftime("%Y-%m-%d %H:%M:%S")
-          
+
           game_name = os.environ["GAME_NAME"]
-          pkg_name = os.environ["PACKAGE_NAME"]
+          pkg_name = os.environ["PKG_NAME"]
           v_name = os.environ["V_NAME"]
           v_code = os.environ["VERSION_TAG"]
           apk_url = os.environ["APK_URL"]
           repo = os.environ["GITHUB_REPO"]
-          apk_name = os.environ["APK_FILENAME"]
-          
-          direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
-          
+
+          # 直链必须使用 GitHub 实际留存的纯英文附件名
+          gh_apk_name = os.environ["GH_APK_FILENAME"]
+          direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{gh_apk_name}"
+
           final_msg = (
               f"🕒 <b>发布时间：</b>{publish_time}\n"
               f"🎮 <b>游戏：</b>{game_name}\n"
@@ -199,15 +204,14 @@ jobs:
               f"🔗 <b>官源(无需VPN)：</b><a href=\"{apk_url}\">点击下载</a>\n"
               f"⏳ <b>过期时间(官源)：</b>{expire_str}"
           )
-          
-          # 根据 Release 状态决定是否追加直链
+
           if release_status == "success":
               final_msg += f"\n📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>"
           else:
               print("⚠️ 检测到 GitHub Release 备份失败，将在消息中隐藏备份链接。")
               final_msg += "\n❌ <b>GitHub 备份：</b><i>备份失败，请使用官源下载</i>"
 
-          if message_id:
+          if message_id and message_id.isdigit():
               print("正在请求 Telegram Bot API 进行消息无痕编辑...")
               resp = requests.post(f"https://api.telegram.org/bot{bot_token}/editMessageText", json={
                   "chat_id": channel_id, "message_id": int(message_id),
@@ -219,7 +223,7 @@ jobs:
               else:
                   print("✅ 文本消息更新成功！")
           else:
-              print("⚠️ 未找到 message_id，改为发送全新消息。")
+              print("⚠️ 未找到有效 message_id，改为发送全新消息。")
               requests.post(f"https://api.telegram.org/bot{bot_token}/sendMessage", json={
                   "chat_id": channel_id, "text": final_msg, "parse_mode": "HTML",
                   "link_preview_options": {"is_disabled": True}
@@ -229,15 +233,22 @@ jobs:
           api_id = int(os.environ["API_ID"])
           api_hash = os.environ["API_HASH"]
           session_str = os.environ["SESSION"]
-          
+
+          tg_apk_name = os.environ["TG_APK_FILENAME"]
+
+          # 将本地纯英文文件名重命名为完整中文名后再上传给 TG
+          if os.path.exists(gh_apk_name):
+              print(f"重命名文件供 TG 发送: {gh_apk_name} -> {tg_apk_name}")
+              os.rename(gh_apk_name, tg_apk_name)
+
           async def upload_pure_file():
               async with TelegramClient(StringSession(session_str), api_id, api_hash, connection_retries=5, timeout=60) as client:
-                  print(f"开始上传文件: {apk_name} ...")
+                  print(f"开始上传文件: {tg_apk_name} ...")
                   await client.send_file(
                       int(channel_id),
-                      apk_name,
+                      tg_apk_name,
                       force_document=True,
-                      caption="", 
+                      caption="",
                       workers=4
                   )
                   print("✅ 文件上传并发送成功！")
@@ -248,5 +259,5 @@ jobs:
               print(f"⚠️ Telethon 上传失败！错误信息: {e}")
               print("⚠️ 但是消息文本已更新，不影响用户通过链接下载。")
           EOF
-          
+
           python finalize.py
