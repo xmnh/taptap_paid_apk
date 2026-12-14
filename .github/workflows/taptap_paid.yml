@@ -54,8 +54,7 @@ jobs:
           publish_time = payload.get("publishTime", "")
 
           # 1. GitHub 专用文件名（纯 ASCII，防止 GitHub 吞掉中文和括号导致直链 404）
-          gh_pkg = package_name if (package_name.isascii() and package_name) else "unknown"
-          gh_filename = f"{gh_pkg}-{v_code}.apk"
+          gh_filename = f"{package_name}-{v_code}.apk"
 
           # 2. TG 频道专用文件名（完整保留游戏名、版本名和括号）
           tg_filename = f"{game_name}_{v_name}({v_code}).apk"
@@ -89,7 +88,7 @@ jobs:
               f.write(f"PUBLISH_TIME={publish_time}\n")
               f.write(f"GAME_NAME={game_name}\n")
               f.write(f"V_NAME={v_name}\n")
-              f.write(f"PKG_NAME={gh_pkg}\n")
+              f.write(f"PKG_NAME={package_name}\n")
 
           print("=== [阶段 2] 开始下载 APK 文件 ===")
           print(f"源下载链接: {url}")
