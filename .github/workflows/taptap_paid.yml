@@ -28,7 +28,7 @@ jobs:
         run: pip install telethon requests
 
       # ==========================================
-      # 阶段 1：解析数据、下载 APK（统一使用 apk_name）
+      # 阶段 1：解析数据、生成统一变量、下载 APK
       # ==========================================
       - name: Download APK & Prepare Environment
         env:
@@ -53,8 +53,11 @@ jobs:
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
 
-          # 统一使用：游戏名_版本名(版本号).apk
+          # 统一文件名：游戏名_版本名(版本号).apk
           apk_name = f"{game_name}_{v_name}({v_code}).apk"
+
+          # 统一 Tag 名称（与 Cloudflare Worker 查重格式保持一致）
+          tag_name = f"{package_name}-v{v_code}"
 
           def format_size(bytes_size):
               if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
@@ -77,8 +80,10 @@ jobs:
               bf.write(f"💾 **大小：** {size_str}\n\n")
               bf.write(f"🔗 **官源(无需VPN)：** [点击下载]({url})\n\n")
 
+          # 写入 GITHUB_ENV 供后续步骤共享
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write(f"APK_NAME={apk_name}\n")
+              f.write(f"TAG_NAME={tag_name}\n")
               f.write(f"VERSION_TAG={v_code}\n")
               f.write(f"MESSAGE_ID={message_id}\n")
               f.write(f"PUBLISH_TIME={publish_time}\n")
@@ -105,7 +110,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "=== [阶段 3] 准备上传 GitHub Release ==="
-          TAG_NAME="${{ env.PKG_NAME }}-v${{ env.VERSION_TAG }}"
+          TAG_NAME="${{ env.TAG_NAME }}"
           RELEASE_TITLE="${{ env.GAME_NAME }}_${{ env.V_NAME }}(${{ env.VERSION_TAG }})"
 
           echo "创建 Release 标签: $TAG_NAME ..."
@@ -114,7 +119,7 @@ jobs:
             --notes-file "release_body.md" \
             --repo "${{ github.repository }}" 2>/dev/null || true
 
-          echo "📤 开始上传附件至 GitHub Release..."
+          echo "📤 开始上传附件至 GitHub Release: ${{ env.APK_NAME }} ..."
           gh release upload "$TAG_NAME" "${{ env.APK_NAME }}" --clobber --repo "${{ github.repository }}"
 
           if [ $? -eq 0 ]; then
@@ -134,6 +139,7 @@ jobs:
           MESSAGE_ID: ${{ env.MESSAGE_ID }}
           PUBLISH_TIME: ${{ env.PUBLISH_TIME }}
           APK_NAME: ${{ env.APK_NAME }}
+          TAG_NAME: ${{ env.TAG_NAME }}
           PKG_NAME: ${{ env.PKG_NAME }}
           VERSION_TAG: ${{ github.event.client_payload.versionCode || '0' }}
           GITHUB_REPO: ${{ github.repository }}
@@ -185,9 +191,10 @@ jobs:
           apk_url = os.environ["APK_URL"]
           repo = os.environ["GITHUB_REPO"]
           apk_name = os.environ["APK_NAME"]
+          tag_name = os.environ["TAG_NAME"]
 
-          # GitHub Release 直链格式：/releases/download/{Tag}/{附件名}
-          direct_url = f"https://github.com/{repo}/releases/download/{pkg_name}-v{v_code}/{apk_name}"
+          # 使用统一的 tag_name 与 apk_name 拼接下载直链
+          direct_url = f"https://github.com/{repo}/releases/download/{tag_name}/{apk_name}"
 
           final_msg = (
               f"🕒 <b>发布时间：</b>{publish_time}\n"
