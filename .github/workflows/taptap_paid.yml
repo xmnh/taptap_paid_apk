@@ -53,14 +53,16 @@ jobs:
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
 
-          # 1. GitHub 专用：包名_版本_版本号（纯 ASCII，避免 GitHub 吞中文或改括号）
+          # 1. GitHub 附件名：包名_版本_版本号（纯 ASCII，避免 GitHub 吞中文或改括号）
           gh_apk_name = f"{package_name}_{v_name}_{v_code}.apk"
-          release_title = f"{package_name}_{v_name}_{v_code}"
 
-          # 2. TG 频道专用：游戏名_版本名(版本号).apk
+          # 2. Release 标题：保持原来的 游戏名_版本名(版本号)
+          release_title = f"{game_name}_{v_name}({v_code})"
+
+          # 3. TG 频道文件名：游戏名_版本名(版本号).apk
           tg_apk_name = f"{game_name}_{v_name}({v_code}).apk"
 
-          # 3. 统一 Tag（Cloudflare Worker 防抖查重依赖此格式，不能改）
+          # 4. 统一 Tag（Cloudflare Worker 防抖查重依赖此格式，不能改）
           tag_name = f"{package_name}-v{v_code}"
 
           def format_size(bytes_size):
@@ -75,7 +77,7 @@ jobs:
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
 
-          # 写入独立 Markdown 文件作为 Release 正文
+          # 写入独立 Markdown 文件作为 Release 正文（包名不加反引号）
           with open("release_body.md", "w", encoding="utf-8") as bf:
               bf.write(f"🕒 **发布时间：** {publish_time}\n\n")
               bf.write(f"🎮 **游戏：** {game_name}\n\n")
@@ -117,6 +119,7 @@ jobs:
           echo "=== [阶段 3] 准备上传 GitHub Release ==="
           echo "Release 标题: ${{ env.RELEASE_TITLE }}"
           echo "Release Tag : ${{ env.TAG_NAME }}"
+          echo "附件文件名  : ${{ env.GH_APK_NAME }}"
 
           gh release create "${{ env.TAG_NAME }}" \
             --title "${{ env.RELEASE_TITLE }}" \
