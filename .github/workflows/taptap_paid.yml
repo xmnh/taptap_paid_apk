@@ -28,7 +28,7 @@ jobs:
         run: pip install telethon requests
 
       # ==========================================
-      # 阶段 1：解析数据、生成统一变量、下载 APK
+      # 阶段 1：解析数据、下载 APK
       # ==========================================
       - name: Download APK & Prepare Environment
         env:
@@ -53,10 +53,14 @@ jobs:
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
 
-          # 统一文件名：游戏名_版本名(版本号).apk
-          apk_name = f"{game_name}_{v_name}({v_code}).apk"
+          # 1. GitHub 专用：包名_版本_版本号（纯 ASCII，避免 GitHub 吞中文或改括号）
+          gh_apk_name = f"{package_name}_{v_name}_{v_code}.apk"
+          release_title = f"{package_name}_{v_name}_{v_code}"
 
-          # 统一 Tag 名称（与 Cloudflare Worker 查重格式保持一致）
+          # 2. TG 频道专用：游戏名_版本名(版本号).apk
+          tg_apk_name = f"{game_name}_{v_name}({v_code}).apk"
+
+          # 3. 统一 Tag（Cloudflare Worker 防抖查重依赖此格式，不能改）
           tag_name = f"{package_name}-v{v_code}"
 
           def format_size(bytes_size):
@@ -80,9 +84,10 @@ jobs:
               bf.write(f"💾 **大小：** {size_str}\n\n")
               bf.write(f"🔗 **官源(无需VPN)：** [点击下载]({url})\n\n")
 
-          # 写入 GITHUB_ENV 供后续步骤共享
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
-              f.write(f"APK_NAME={apk_name}\n")
+              f.write(f"GH_APK_NAME={gh_apk_name}\n")
+              f.write(f"TG_APK_NAME={tg_apk_name}\n")
+              f.write(f"RELEASE_TITLE={release_title}\n")
               f.write(f"TAG_NAME={tag_name}\n")
               f.write(f"VERSION_TAG={v_code}\n")
               f.write(f"MESSAGE_ID={message_id}\n")
@@ -93,8 +98,8 @@ jobs:
 
           print("=== [阶段 2] 开始下载 APK 文件 ===")
           print(f"源下载链接: {url}")
-          print(f"本地保存名: {apk_name}")
-          os.system(f'curl -L -o "{apk_name}" "{url}"')
+          print(f"本地保存名: {gh_apk_name}")
+          os.system(f'curl -L -o "{gh_apk_name}" "{url}"')
           print("✅ APK 文件下载完成！")
           EOF
 
@@ -110,17 +115,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "=== [阶段 3] 准备上传 GitHub Release ==="
-          TAG_NAME="${{ env.TAG_NAME }}"
-          RELEASE_TITLE="${{ env.GAME_NAME }}_${{ env.V_NAME }}(${{ env.VERSION_TAG }})"
+          echo "Release 标题: ${{ env.RELEASE_TITLE }}"
+          echo "Release Tag : ${{ env.TAG_NAME }}"
 
-          echo "创建 Release 标签: $TAG_NAME ..."
-          gh release create "$TAG_NAME" \
-            --title "$RELEASE_TITLE" \
+          gh release create "${{ env.TAG_NAME }}" \
+            --title "${{ env.RELEASE_TITLE }}" \
             --notes-file "release_body.md" \
             --repo "${{ github.repository }}" 2>/dev/null || true
 
-          echo "📤 开始上传附件至 GitHub Release: ${{ env.APK_NAME }} ..."
-          gh release upload "$TAG_NAME" "${{ env.APK_NAME }}" --clobber --repo "${{ github.repository }}"
+          echo "📤 开始上传附件至 GitHub Release: ${{ env.GH_APK_NAME }} ..."
+          gh release upload "${{ env.TAG_NAME }}" "${{ env.GH_APK_NAME }}" --clobber --repo "${{ github.repository }}"
 
           if [ $? -eq 0 ]; then
             echo "✅ GitHub Release 附件上传成功！"
@@ -138,7 +142,8 @@ jobs:
           CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
           MESSAGE_ID: ${{ env.MESSAGE_ID }}
           PUBLISH_TIME: ${{ env.PUBLISH_TIME }}
-          APK_NAME: ${{ env.APK_NAME }}
+          GH_APK_NAME: ${{ env.GH_APK_NAME }}
+          TG_APK_NAME: ${{ env.TG_APK_NAME }}
           TAG_NAME: ${{ env.TAG_NAME }}
           PKG_NAME: ${{ env.PKG_NAME }}
           VERSION_TAG: ${{ github.event.client_payload.versionCode || '0' }}
@@ -190,11 +195,11 @@ jobs:
           v_code = os.environ["VERSION_TAG"]
           apk_url = os.environ["APK_URL"]
           repo = os.environ["GITHUB_REPO"]
-          apk_name = os.environ["APK_NAME"]
           tag_name = os.environ["TAG_NAME"]
+          gh_apk_name = os.environ["GH_APK_NAME"]
 
-          # 使用统一的 tag_name 与 apk_name 拼接下载直链
-          direct_url = f"https://github.com/{repo}/releases/download/{tag_name}/{apk_name}"
+          # 直链指向 GitHub 上的纯 ASCII 附件名
+          direct_url = f"https://github.com/{repo}/releases/download/{tag_name}/{gh_apk_name}"
 
           final_msg = (
               f"🕒 <b>发布时间：</b>{publish_time}\n"
@@ -234,13 +239,19 @@ jobs:
           api_id = int(os.environ["API_ID"])
           api_hash = os.environ["API_HASH"]
           session_str = os.environ["SESSION"]
+          tg_apk_name = os.environ["TG_APK_NAME"]
+
+          # 将本地纯 ASCII 文件名重命名为游戏名，再传给 TG
+          if os.path.exists(gh_apk_name):
+              print(f"重命名文件供 TG 发送: {gh_apk_name} -> {tg_apk_name}")
+              os.rename(gh_apk_name, tg_apk_name)
 
           async def upload_pure_file():
               async with TelegramClient(StringSession(session_str), api_id, api_hash, connection_retries=5, timeout=60) as client:
-                  print(f"开始上传文件: {apk_name} ...")
+                  print(f"开始上传文件: {tg_apk_name} ...")
                   await client.send_file(
                       int(channel_id),
-                      apk_name,
+                      tg_apk_name,
                       force_document=True,
                       caption="",
                       workers=4
