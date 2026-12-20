@@ -77,7 +77,7 @@ jobs:
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
 
-          # 写入独立 Markdown 文件作为 Release 正文（包名不加反引号）
+          # 写入独立 Markdown 文件作为 Release 正文（包名不加反引号，补回过期时间）
           with open("release_body.md", "w", encoding="utf-8") as bf:
               bf.write(f"🕒 **发布时间：** {publish_time}\n\n")
               bf.write(f"🎮 **游戏：** {game_name}\n\n")
@@ -85,6 +85,7 @@ jobs:
               bf.write(f"🔖 **版本：** {v_name} ({v_code})\n\n")
               bf.write(f"💾 **大小：** {size_str}\n\n")
               bf.write(f"🔗 **官源(无需VPN)：** [点击下载]({url})\n\n")
+              bf.write(f"⏳ **过期时间(官源)：** {expire_str}\n\n")
 
           # 导出变量供后续步骤共享
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
@@ -241,7 +242,7 @@ jobs:
               print("⚠️ 检测到 GitHub Release 备份失败，将在消息中隐藏备份链接。")
               final_msg += "\n❌ <b>GitHub 备份：</b><i>备份失败，请使用官源下载</i>"
 
-          # 👇 编辑消息带异常捕获 + 最多 2 次尝试（1次正常 + 1次重试）
+          # 编辑消息带异常捕获 + 最多 2 次尝试（1次正常 + 1次重试）
           if message_id and message_id.isdigit():
               edit_url = f"https://api.telegram.org/bot{bot_token}/editMessageText"
               edit_payload = {
