@@ -40,7 +40,7 @@ jobs:
           from datetime import datetime
           from zoneinfo import ZoneInfo
 
-          print("=== [阶段 1] 开始解析 Payload 数据 ===")
+          print("=== [阶段 1] 开始解析 Payload 数据 ===", flush=True)
           payload = json.loads(os.environ["PAYLOAD"])
 
           package_name = payload.get("packageName", "unknown").strip()
@@ -53,7 +53,7 @@ jobs:
           message_id = payload.get("message_id", "")
           publish_time = payload.get("publishTime", "")
 
-          # 1. GitHub 附件名：包名_版本_版本号（纯 ASCII，防止 GitHub 吞中文或替换括号）
+          # 1. GitHub 附件名：包名_版本_版本号（纯 ASCII，避免 GitHub 吞中文或替换括号）
           gh_apk_name = f"{package_name}_{v_name}_{v_code}.apk"
 
           # 2. Release 标题：游戏名_版本名(版本号)
@@ -66,18 +66,20 @@ jobs:
           tag_name = f"{package_name}-v{v_code}"
 
           def format_size(bytes_size):
-              if bytes_size >= 1024**3: return f"{bytes_size/(1024**3):.2f} GB"
+              if bytes_size >= 1024**3:
+                  return f"{bytes_size/(1024**3):.2f} GB"
               return f"{bytes_size/(1024**2):.2f} MB"
 
           tz = ZoneInfo("Asia/Shanghai")
           def format_time(ts):
-              if ts <= 0: return "未知(默认2小时)"
+              if ts <= 0:
+                  return "未知(默认2小时)"
               return datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d %H:%M:%S")
 
           size_str = format_size(size)
           expire_str = format_time(expire_ts)
 
-          # 写入独立 Markdown 文件作为 Release 正文（包名不加反引号，补回过期时间）
+          # 写入独立 Markdown 文件作为 Release 正文（包名不加反引号，包含过期时间）
           with open("release_body.md", "w", encoding="utf-8") as bf:
               bf.write(f"🕒 **发布时间：** {publish_time}\n\n")
               bf.write(f"🎮 **游戏：** {game_name}\n\n")
@@ -100,19 +102,19 @@ jobs:
               f.write(f"V_NAME={v_name}\n")
               f.write(f"PKG_NAME={package_name}\n")
 
-          print("=== [阶段 2] 开始下载 APK 文件 ===")
-          print(f"源下载链接: {url}")
-          print(f"本地保存名: {gh_apk_name}")
+          print("=== [阶段 2] 开始下载 APK 文件 ===", flush=True)
+          print(f"源下载链接: {url}", flush=True)
+          print(f"本地保存名: {gh_apk_name}", flush=True)
           exit_code = os.system(f'curl -L -o "{gh_apk_name}" "{url}"')
 
           if exit_code != 0 or not os.path.exists(gh_apk_name) or os.path.getsize(gh_apk_name) == 0:
-              print(f"❌ APK 下载失败！curl 退出码: {exit_code}")
+              print(f"❌ APK 下载失败！curl 退出码: {exit_code}", flush=True)
               exit(1)
 
-          print(f"✅ APK 文件下载完成，大小: {os.path.getsize(gh_apk_name)} 字节")
+          print(f"✅ APK 文件下载完成，大小: {os.path.getsize(gh_apk_name)} 字节", flush=True)
           EOF
 
-          python prepare.py
+          python -u prepare.py
 
       # ==========================================
       # 阶段 2：创建 GitHub Release 备份
@@ -192,7 +194,7 @@ jobs:
           from telethon import TelegramClient
           from telethon.sessions import StringSession
 
-          print("=== [阶段 4] 开始更新 TG 频道的文本消息 ===")
+          print("=== [阶段 4] 开始更新 TG 频道的文本消息 ===", flush=True)
           bot_token = os.environ["BOT_TOKEN"]
           channel_id = os.environ["CHANNEL_ID"]
           message_id = os.environ["MESSAGE_ID"]
@@ -239,10 +241,10 @@ jobs:
           if release_status == "success":
               final_msg += f"\n📥 <b>GitHub 备份：</b><a href=\"{direct_url}\">点击下载</a>"
           else:
-              print("⚠️ 检测到 GitHub Release 备份失败，将在消息中隐藏备份链接。")
+              print("⚠️ 检测到 GitHub Release 备份失败，将在消息中隐藏备份链接。", flush=True)
               final_msg += "\n❌ <b>GitHub 备份：</b><i>备份失败，请使用官源下载</i>"
 
-          # 编辑消息带异常捕获 + 最多 2 次尝试（1次正常 + 1次重试）
+          # 编辑消息：正常 1 次 + 失败重试 1 次（最多 2 次）
           if message_id and message_id.isdigit():
               edit_url = f"https://api.telegram.org/bot{bot_token}/editMessageText"
               edit_payload = {
@@ -255,33 +257,33 @@ jobs:
               edit_success = False
               for attempt in range(1, 3):
                   try:
-                      print(f"正在请求 Telegram Bot API 编辑消息（第 {attempt}/2 次）...")
+                      print(f"正在请求 Telegram Bot API 编辑消息（第 {attempt}/2 次）...", flush=True)
                       resp = requests.post(edit_url, json=edit_payload, timeout=20)
                       if resp.ok:
-                          print("✅ 文本消息更新成功！")
+                          print("✅ 文本消息更新成功！", flush=True)
                           edit_success = True
                           break
                       else:
-                          print(f"⚠️ 文本更新返回异常: {resp.text}")
+                          print(f"⚠️ 文本更新返回异常: {resp.text}", flush=True)
                   except Exception as e:
-                      print(f"⚠️ 编辑消息网络异常（第 {attempt}/2 次）: {e}")
+                      print(f"⚠️ 编辑消息网络异常（第 {attempt}/2 次）: {e}", flush=True)
                   if attempt == 1:
-                      print("等待 5 秒后重试一次编辑消息...")
+                      print("等待 5 秒后重试一次编辑消息...", flush=True)
                       time.sleep(5)
 
               if not edit_success:
-                  print("⚠️ 编辑原消息最终失败，但继续执行后续文件上传。")
+                  print("⚠️ 编辑原消息最终失败，但继续执行后续文件上传。", flush=True)
           else:
-              print("⚠️ 未找到有效 message_id，改为发送全新消息。")
+              print("⚠️ 未找到有效 message_id，改为发送全新消息。", flush=True)
               try:
                   requests.post(f"https://api.telegram.org/bot{bot_token}/sendMessage", json={
                       "chat_id": channel_id, "text": final_msg, "parse_mode": "HTML",
                       "link_preview_options": {"is_disabled": True}
                   }, timeout=20)
               except Exception as e:
-                  print(f"⚠️ 发送新消息失败: {e}")
+                  print(f"⚠️ 发送新消息失败: {e}", flush=True)
 
-          print("\n=== [阶段 5] 正在尝试通过 Userbot 上传文件本体 ===")
+          print("\n=== [阶段 5] 正在尝试通过 Userbot 上传文件本体 ===", flush=True)
           api_id = int(os.environ["API_ID"])
           api_hash = os.environ["API_HASH"]
           session_str = os.environ["SESSION"]
@@ -289,12 +291,13 @@ jobs:
 
           # 将本地纯 ASCII 文件名重命名为游戏名，再传给 TG
           if os.path.exists(gh_apk_name):
-              print(f"重命名文件供 TG 发送: {gh_apk_name} -> {tg_apk_name}")
+              print(f"重命名文件供 TG 发送: {gh_apk_name} -> {tg_apk_name}", flush=True)
               os.rename(gh_apk_name, tg_apk_name)
 
           async def upload_pure_file():
               async with TelegramClient(StringSession(session_str), api_id, api_hash, connection_retries=5, timeout=60) as client:
-                  print(f"开始上传文件: {tg_apk_name} ...")
+                  print(f"开始上传文件: {tg_apk_name} ...", flush=True)
+                  # 关键修复：不再手写 part_size_kb=512，交由 Telethon 自动计算分块数量，避免 FilePartsInvalidError
                   await client.send_file(
                       int(channel_id),
                       tg_apk_name,
@@ -302,13 +305,13 @@ jobs:
                       caption="",
                       workers=4
                   )
-                  print("✅ 文件上传并发送成功！")
+                  print("✅ 文件上传并发送成功！", flush=True)
 
           try:
               asyncio.run(upload_pure_file())
           except Exception as e:
-              print(f"⚠️ Telethon 上传失败！错误信息: {e}")
-              print("⚠️ 但是消息文本已更新，不影响用户通过链接下载。")
+              print(f"⚠️ Telethon 上传失败！错误信息: {e}", flush=True)
+              print("⚠️ 但是消息文本已更新，不影响用户通过链接下载。", flush=True)
           EOF
 
-          python finalize.py
+          python -u finalize.py
